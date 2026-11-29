@@ -178,9 +178,13 @@ rm -f "$STAGE_APP/Contents/embedded.provisionprofile"
 codesign --force --deep --sign - "$STAGE_APP"
 
 if [[ -w "/Applications" ]]; then
-  pkill -f "/Applications/Steel Trading Desk.app/Contents/MacOS/Steel_Trading_Desk" 2>/dev/null || true
+  pkill -f "Steel_Trading_Desk" 2>/dev/null || true
+  pkill -f "Steel Desk Debug" 2>/dev/null || true
+  rm -rf "$HOME/Applications/Steel Desk Debug.app"
   rm -rf "$DEST_APP"
   cp -R "$STAGE_APP" "$DEST_APP"
+  xattr -cr "$DEST_APP" 2>/dev/null || true
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST_APP" 2>/dev/null || true
   echo "Installed permanent zero-expiry Mac build -> $DEST_APP"
   BINARY_PATH="$DEST_APP/Contents/MacOS/Steel_Trading_Desk"
 else
