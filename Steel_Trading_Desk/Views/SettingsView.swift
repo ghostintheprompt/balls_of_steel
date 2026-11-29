@@ -470,6 +470,11 @@ struct SettingsView: View {
                     .foregroundColor(DesignSystem.mutedText)
                     .fixedSize(horizontal: false, vertical: true)
 
+                Text("Sign in with your Schwab brokerage ID (not developer.schwab.com).")
+                    .font(DesignSystem.Typography.settingsValueFont)
+                    .foregroundColor(DesignSystem.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 Button {
                     if oauthSession.isRunning {
                         oauthSession.cancel()
@@ -839,6 +844,12 @@ struct SettingsView: View {
         let rawAppSecret = schwabAppSecretInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let appKey = AppConfig.Schwab.sanitizedAppKey(rawAppKey)
         let appSecret = AppConfig.Schwab.sanitizedCredential(rawAppSecret)
+
+        // Guard against pasting the 64-char App Secret into the 32/48-char App Key field.
+        if !appKey.isEmpty, appKey.count == 64, (appSecret.isEmpty || appSecret.count <= 48) {
+            schwabCredentialMessage = "That 64-char value looks like the App Secret, not the App Key (32/48 chars)."
+            return
+        }
         var cleanedPaste = false
 
         if !appKey.isEmpty {
