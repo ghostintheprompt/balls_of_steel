@@ -109,6 +109,7 @@ class SchwabService: ObservableObject {
             ]
         )
         store(tokenResponse: token)
+        AppConfig.Schwab.refreshTokenExpiresAt = Date().addingTimeInterval(AppConfig.Schwab.refreshTokenHardTTL)
         await MainActor.run {
             isConnected = true
         }
@@ -198,8 +199,8 @@ class SchwabService: ObservableObject {
         let schwabSymbol = Self.schwabSymbol(for: symbol)
         let calendar = StrategySpec.easternCalendar
         let today = Date()
-        let fromDate = calendar.date(byAdding: .day, value: max(OptionSelector.dteMin - 1, 0), to: today) ?? today
-        let toDate = calendar.date(byAdding: .day, value: OptionSelector.dteMax + 2, to: today) ?? today
+        let fromDate = calendar.date(byAdding: .day, value: max(OptionSelector.docFallbackDTEMin, 0), to: today) ?? today
+        let toDate = calendar.date(byAdding: .day, value: OptionSelector.docFallbackDTEMax + 2, to: today) ?? today
         let formatter: DateFormatter = {
             let f = DateFormatter()
             f.dateFormat = "yyyy-MM-dd"

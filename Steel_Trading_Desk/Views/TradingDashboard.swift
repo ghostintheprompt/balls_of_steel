@@ -836,6 +836,18 @@ private struct VXXStrategyState {
         baseConditionsPass && ratioPass && levelPass && patternPass
     }
 
+    /// True when Gates 1-4 (Volume + Window + Ratio + Key Level) are live and
+    /// only Gate 5 (Rejection Pattern) is still forming. Pre-stages the option
+    /// chain on NEXT MOVE so the trader already has the contract ready before
+    /// the rejection candle closes.
+    var stalkingPattern: Bool {
+        baseConditionsPass && ratioPass && levelPass && !patternPass
+    }
+
+    var shouldStageChain: Bool {
+        ready || stalkingPattern
+    }
+
     /// 1...5 if there is a blocker (first failing condition), nil if all pass or no entry.
     var firstFailingGateIndex: Int? {
         guard entry != nil else { return 1 }
@@ -968,7 +980,7 @@ private struct VXXStrategyState {
         if !windowPass { return "NO TRADE" }
         if !ratioPass { return "NO TRADE" }
         if !levelPass { return "WAIT LEVEL" }
-        if !patternPass { return "WAIT PATTERN" }
+        if !patternPass { return "STALKING 4/5" }
         return "WAIT"
     }
 
@@ -2395,6 +2407,8 @@ private struct RightRailView: View {
     @State private var suggestionError: String?
     @State private var suggestionSessionNote: String?
     @State private var isFetchingSuggestion = false
+    @State private var copiedOrderFeedback = false
+    @State private var loggedTradeFeedback = false
     @State private var now = Date()
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -2454,7 +2468,7 @@ private struct RightRailView: View {
                 .foregroundColor(DesignSystem.text)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if state.ready {
+            if state.shouldStageChain {
                 contractSuggestionView
             }
 
@@ -2463,17 +2477,19 @@ private struct RightRailView: View {
             }
         }
         .padding(16)
-        .onChange(of: state.ready) { _, isReady in
-            if isReady {
+        .onChange(of: state.shouldStageChain) { _, shouldStage in
+            if shouldStage {
                 fetchSuggestion()
             } else {
                 suggestion = nil
                 suggestionError = nil
                 suggestionSessionNote = nil
+                copiedOrderFeedback = false
+                loggedTradeFeedback = false
             }
         }
-        .task(id: state.ready) {
-            if state.ready, suggestion == nil, suggestionError == nil {
+        .task(id: state.shouldStageChain) {
+            if state.shouldStageChain, suggestion == nil, suggestionError == nil {
                 fetchSuggestion()
             }
         }
@@ -2519,11 +2535,25 @@ private struct RightRailView: View {
                         .foregroundColor(DesignSystem.muted)
                 }
             } else if let suggestion {
-                contractRow("CONTRACT", "$\(String(format: "%.0f", suggestion.contract.strike)) PUT")
+                if state.stalkingPattern {
+                    Text("STAGED · WAITING FOR GATE 5 REJECTION CANDLE")
+                        .font(DesignSystem.Typography.labelFont)
+                        .tracking(0.8)
+                        .foregroundColor(DesignSystem.amber)
+                        .padding(.bottom, 2)
+                }
+                contractRow("CONTRACT", "$\(String(format: "%.0f", suggestion.contract.strike)) PUT (\(suggestion.tosOptionSymbol))")
                 contractRow("EXPIRATION", "\(Self.expirationFormatter.string(from: suggestion.contract.expiration)) (\(suggestion.daysToExpiration)d)")
                 contractRow("DELTA", String(format: "%.2f", suggestion.contract.delta))
                 contractRow("ASK", "$\(String(format: "%.2f", suggestion.contract.ask)) × \(suggestion.contractCount)")
                 contractRow("COST", "$\(String(format: "%.0f", suggestion.estimatedCost))", accent: DesignSystem.amber)
+                if suggestion.isDocFallback {
+                    Text("DOC BAND FALLBACK (1-10 DTE · |Δ| 0.40-0.65)")
+                        .font(DesignSystem.Typography.labelFont)
+                        .tracking(0.6)
+                        .foregroundColor(DesignSystem.amber)
+                        .padding(.top, 2)
+                }
                 if let suggestionSessionNote {
                     Text(suggestionSessionNote)
                         .font(DesignSystem.Typography.labelFont)
@@ -2538,6 +2568,42 @@ private struct RightRailView: View {
                         .foregroundColor(DesignSystem.amber)
                         .padding(.top, 2)
                 }
+
+                HStack(spacing: 8) {
+                    Button {
+                        copyOrderToClipboard(suggestion.tosOrderTicket)
+                    } label: {
+                        Text(copiedOrderFeedback ? "COPIED TOS ORDER" : "COPY TOS ORDER")
+                            .font(DesignSystem.Typography.labelFont)
+                            .tracking(0.8)
+                            .foregroundColor(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(copiedOrderFeedback ? DesignSystem.long : DesignSystem.amber)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(suggestion.tosOrderTicket)
+
+                    if state.ready {
+                        Button {
+                            logDeskEntry()
+                        } label: {
+                            Text(loggedTradeFeedback ? "LOGGED" : "LOG ENTRY")
+                                .font(DesignSystem.Typography.labelFont)
+                                .tracking(0.8)
+                                .foregroundColor(DesignSystem.text)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(DesignSystem.bg)
+                                .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Record trade in Trade Journal + capture desk screenshot")
+                    }
+                }
+                .padding(.top, 4)
             } else if let suggestionError {
                 Text(suggestionError)
                     .font(DesignSystem.Typography.captionFont)
@@ -2598,7 +2664,7 @@ private struct RightRailView: View {
                     isFetchingSuggestion = false
                     return
                 }
-                if let result = OptionSelector.suggest(
+                if let result = OptionSelector.suggestWithFallback(
                     side: .put,
                     chain: chain,
                     budget: budget,
@@ -2615,6 +2681,53 @@ private struct RightRailView: View {
                 suggestionError = error.localizedDescription
             }
             isFetchingSuggestion = false
+        }
+    }
+
+    private func copyOrderToClipboard(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #elseif os(iOS)
+        UIPasteboard.general.string = text
+        #endif
+        copiedOrderFeedback = true
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            copiedOrderFeedback = false
+        }
+    }
+
+    private func logDeskEntry() {
+        guard let entry = state.entry else { return }
+        let strategy: Strategy = {
+            switch entry.timeWindow {
+            case .morning: return .vxxMorningWindow
+            case .powerHour: return .vxxPowerHour
+            case .institutional: return .vxxInstitutionalFlow
+            default: return .vxxFadeSetup
+            }
+        }()
+        let sig = Signal(
+            symbol: entry.instrument.symbol,
+            strategy: strategy,
+            direction: .bearish,
+            entry: entry.price,
+            stop: entry.price * 1.01,
+            target: entry.price * 0.98,
+            timestamp: Date(),
+            confidence: 0.9,
+            setupQuality: entry.ratio >= 1.60 ? .perfect : .good,
+            positionSizePercent: entry.timeWindow.positionSizeMultiplier,
+            kind: .entry,
+            vix: entry.vixLevel,
+            vxxVixRatio: entry.ratio
+        )
+        signalMonitor.startTrade(sig)
+        loggedTradeFeedback = true
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            loggedTradeFeedback = false
         }
     }
 

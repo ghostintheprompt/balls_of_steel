@@ -35,6 +35,15 @@ enum OptionSelector {
     static let gthMaxSpreadAbsolute: Double = 0.10  // $0.10 floor (Early/Index GTH)
     static let gthMaxSpreadPercent: Double = 0.10   // 10% of mid (Early/Index GTH)
 
+    // Wider ThinkOrSwim setup-doc band (1-10 DTE, |Δ| 0.40-0.65, <=10% spread)
+    // used ONLY as an explicitly badged fallback when the strict 3-7 DTE band
+    // has zero qualifying contracts (e.g. Thu/Fri current-week 1-2 DTE puts).
+    static let docFallbackDTEMin: Int = 1
+    static let docFallbackDTEMax: Int = 10
+    static let docFallbackDeltaMin: Double = 0.40
+    static let docFallbackDeltaMax: Double = 0.65
+    static let docFallbackMaxSpreadPercent: Double = 0.10
+
     // MARK: - Session Chain Availability
     //
     // Prevents suggesting a contract off frozen 16:15 ET closing quotes when
@@ -132,7 +141,65 @@ enum OptionSelector {
             estimatedCost: Double(count) * costPerContract,
             spread: spread,
             spreadPercent: mid > 0 ? spread / mid : Double.infinity,
-            daysToExpiration: daysUntil(best.expiration, now: now)
+            daysToExpiration: daysUntil(best.expiration, now: now),
+            isDocFallback: false
+        )
+    }
+
+    /// Tries the strict tightened picker first (`3-7 DTE`, `|Δ| 0.50-0.60`,
+    /// `5%` spread). If empty, falls back to the ThinkOrSwim doc's wider band
+    /// (`1-10 DTE`, `|Δ| 0.40-0.65`, `10%` spread) with `isDocFallback = true`
+    /// so `NEXT MOVE` always stages the cleanest liquid contract with an honest
+    /// badge rather than a blank box.
+    static func suggestWithFallback(
+        side: OptionType,
+        chain: OptionsChain,
+        budget: Double,
+        now: Date = Date(),
+        isExtendedGTH: Bool = false
+    ) -> ContractSuggestion? {
+        if let primary = suggest(side: side, chain: chain, budget: budget, now: now, isExtendedGTH: isExtendedGTH) {
+            return primary
+        }
+        let pool = side == .call ? chain.calls : chain.puts
+        let spreadCapPct = isExtendedGTH ? 0.12 : docFallbackMaxSpreadPercent
+        let qualified = pool
+            .filter { $0.type == side }
+            .filter {
+                let d = daysUntil($0.expiration, now: now)
+                return d >= docFallbackDTEMin && d <= docFallbackDTEMax
+            }
+            .filter {
+                let mag = abs($0.delta)
+                return mag >= docFallbackDeltaMin && mag <= docFallbackDeltaMax
+            }
+            .filter {
+                let spread = $0.ask - $0.bid
+                let mid = $0.midPrice
+                guard mid > 0, spread >= 0 else { return false }
+                return spread <= max(gthMaxSpreadAbsolute, mid * spreadCapPct)
+            }
+
+        guard let best = qualified.min(by: { distanceFromTarget($0) < distanceFromTarget($1) }) else {
+            return nil
+        }
+
+        let costPerContract = best.ask * 100
+        guard costPerContract > 0, budget > 0 else { return nil }
+        let rawCount = Int((budget / costPerContract).rounded(.down))
+        let count = min(rawCount, StrategySpec.absoluteMaxContracts)
+        guard count > 0 else { return nil }
+
+        let spread = max(0, best.ask - best.bid)
+        let mid = best.midPrice
+        return ContractSuggestion(
+            contract: best,
+            contractCount: count,
+            estimatedCost: Double(count) * costPerContract,
+            spread: spread,
+            spreadPercent: mid > 0 ? spread / mid : Double.infinity,
+            daysToExpiration: daysUntil(best.expiration, now: now),
+            isDocFallback: true
         )
     }
 
@@ -181,12 +248,83 @@ struct ContractSuggestion: Equatable {
     let spread: Double
     let spreadPercent: Double
     let daysToExpiration: Int
+    let isDocFallback: Bool
+
+    init(
+        contract: OptionContract,
+        contractCount: Int,
+        estimatedCost: Double,
+        spread: Double,
+        spreadPercent: Double,
+        daysToExpiration: Int,
+        isDocFallback: Bool = false
+    ) {
+        self.contract = contract
+        self.contractCount = contractCount
+        self.estimatedCost = estimatedCost
+        self.spread = spread
+        self.spreadPercent = spreadPercent
+        self.daysToExpiration = daysToExpiration
+        self.isDocFallback = isDocFallback
+    }
+
+    private static let tosExpFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = StrategySpec.easternTimeZone
+        f.dateFormat = "d MMM yy"
+        return f
+    }()
+
+    private static let tosCodeDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = StrategySpec.easternTimeZone
+        f.dateFormat = "yyMMdd"
+        return f
+    }()
+
+    private var formattedStrike: String {
+        contract.strike.truncatingRemainder(dividingBy: 1) == 0
+            ? String(format: "%.0f", contract.strike)
+            : String(format: "%.1f", contract.strike)
+    }
+
+    /// Underlying ticker extracted from contract or default `VXX`.
+    private var underlyingTicker: String {
+        let raw = contract.symbol.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let letters = String(raw.prefix { $0.isLetter || $0 == "$" })
+            .replacingOccurrences(of: "$", with: "")
+        return letters.isEmpty ? "VXX" : letters
+    }
+
+    /// ThinkOrSwim chain symbol, e.g. `.VXX261204P42`.
+    var tosOptionSymbol: String {
+        let sideChar = contract.type == .put ? "P" : "C"
+        return ".\(underlyingTicker)\(Self.tosCodeDateFormatter.string(from: contract.expiration))\(sideChar)\(formattedStrike)"
+    }
+
+    /// ThinkOrSwim Desktop `Paste Order from Clipboard` string:
+    /// e.g. `BUY +3 VXX 100 4 DEC 26 42 PUT @1.45 LMT`
+    var tosOrderTicket: String {
+        let expText = Self.tosExpFormatter.string(from: contract.expiration).uppercased()
+        let sideWord = contract.type == .put ? "PUT" : "CALL"
+        return String(
+            format: "BUY +%d %@ 100 %@ %@ %@ @%.2f LMT",
+            contractCount,
+            underlyingTicker,
+            expText,
+            formattedStrike,
+            sideWord,
+            contract.ask
+        )
+    }
 
     static func == (lhs: ContractSuggestion, rhs: ContractSuggestion) -> Bool {
         let sameContract = lhs.contract.symbol == rhs.contract.symbol
             && lhs.contract.strike == rhs.contract.strike
             && lhs.contract.expiration == rhs.contract.expiration
             && lhs.contract.type == rhs.contract.type
-        return sameContract && lhs.contractCount == rhs.contractCount
+        return sameContract && lhs.contractCount == rhs.contractCount && lhs.isDocFallback == rhs.isDocFallback
     }
 }

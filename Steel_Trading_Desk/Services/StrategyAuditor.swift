@@ -577,6 +577,38 @@ struct StrategyAuditor {
             docSource: "thinkorswim_complete_setup_2026.md / Candlestick Patterns"
         ))
 
+        // Real candlestick geometry regression tests (2026-11-29 false-negative fixes):
+        let recognizer = PatternRecognizer()
+        let baseT = Date(timeIntervalSince1970: 1_765_812_000)
+        let green1 = Candle(open: 40.0, high: 40.4, low: 39.9, close: 40.3, volume: 100_000, timestamp: baseT)
+        let green2 = Candle(open: 40.3, high: 40.8, low: 40.2, close: 40.7, volume: 100_000, timestamp: baseT.addingTimeInterval(300))
+
+        // 1. Zero-body pin-bar Shooting Star (open == close == low) MUST pass.
+        let pinBarTop = Candle(open: 41.0, high: 41.8, low: 41.0, close: 41.0, volume: 250_000, timestamp: baseT.addingTimeInterval(600))
+        let pinHits = recognizer.detectPatterns(candles: [green1, green2, pinBarTop], averageVolume: 100_000)
+        let hasPinShootingStar = pinHits.contains { $0.type == .shootingStar }
+        r.append(AuditResult(
+            category: .patterns,
+            title: "Zero-body pin-bar rejection (open == close) passes Shooting Star",
+            expected: "Shooting Star",
+            actual: pinHits.map(\.type.rawValue).joined(separator: ", "),
+            status: hasPinShootingStar ? .pass : .fail,
+            docSource: "CandlestickPattern.detectShootingStar / zero-body fix"
+        ))
+
+        // 2. Continuous intraday Bearish Engulfing (current.open == prior.close) MUST pass.
+        let contEngulf = Candle(open: 40.7, high: 40.75, low: 40.1, close: 40.15, volume: 250_000, timestamp: baseT.addingTimeInterval(600))
+        let engulfHits = recognizer.detectPatterns(candles: [green1, green2, contEngulf], averageVolume: 100_000)
+        let hasContEngulf = engulfHits.contains { $0.type == .bearishEngulfing }
+        r.append(AuditResult(
+            category: .patterns,
+            title: "Continuous intraday Bearish Engulfing (open == prior.close) passes",
+            expected: "Bearish Engulfing",
+            actual: engulfHits.map(\.type.rawValue).joined(separator: ", "),
+            status: hasContEngulf ? .pass : .fail,
+            docSource: "CandlestickPattern.detectBearishEngulfing / intraday gap fix"
+        ))
+
         return r
     }
 
@@ -797,6 +829,20 @@ struct StrategyAuditor {
             actual: "\(gthRTHReject ? "RTH reject" : "RTH accept") / \(gthExtAccept ? "GTH accept" : "GTH reject")",
             status: (gthRTHReject && gthExtAccept) ? .pass : .fail,
             docSource: "OptionSelector.passesSpreadGate(isExtendedGTH:)"
+        ))
+
+        // Doc-band fallback + ToS pasteable order ticket check (2 DTE contract rejected by strict, accepted by suggestWithFallback).
+        let twoDTEChain = makeAuditChain(side: .put, deltas: [0.52], strike: 42, ask: 1.50, bid: 1.44, dte: 2, now: now)
+        let strictTwoDTE = OptionSelector.suggest(side: .put, chain: twoDTEChain, budget: 400, now: now)
+        let fallbackTwoDTE = OptionSelector.suggestWithFallback(side: .put, chain: twoDTEChain, budget: 400, now: now)
+        let ticketValid = fallbackTwoDTE?.tosOrderTicket.hasPrefix("BUY +2 AUDIT 100 ") ?? false
+        r.append(AuditResult(
+            category: .optionSelector,
+            title: "Doc-band fallback stages 2 DTE put with ToS order ticket",
+            expected: "strict nil / fallback isDocFallback=true",
+            actual: "strict=\(strictTwoDTE == nil ? "nil" : "hit") / fallback=\(fallbackTwoDTE?.isDocFallback == true && ticketValid ? "valid" : "invalid")",
+            status: (strictTwoDTE == nil && fallbackTwoDTE?.isDocFallback == true && ticketValid) ? .pass : .fail,
+            docSource: "OptionSelector.suggestWithFallback / tosOrderTicket"
         ))
 
         return r

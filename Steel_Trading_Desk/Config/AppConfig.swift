@@ -49,6 +49,7 @@ struct AppConfig {
         static let developerCredentialsStoredKey = "schwabDeveloperCredentialsStored"
         static let oauthTokensStoredKey = "schwabOAuthTokensStored"
         static let accessTokenExpiresAtKey = "schwabAccessTokenExpiresAt"
+        static let refreshTokenExpiresAtKey = "schwabRefreshTokenExpiresAt"
         static let oauthCallbackURLKey = "schwabOAuthCallbackURL"
         static let lastOAuthErrorKey = "schwabLastOAuthError"
 
@@ -346,6 +347,25 @@ struct AppConfig {
                     UserDefaults.standard.set(newValue.timeIntervalSince1970, forKey: accessTokenExpiresAtKey)
                 } else {
                     UserDefaults.standard.removeObject(forKey: accessTokenExpiresAtKey)
+                }
+            }
+        }
+
+        /// Schwab's OAuth refresh token hard-expires 7 days (604,800s) after
+        /// interactive browser authorization regardless of 30m silent refreshes.
+        static let refreshTokenHardTTL: TimeInterval = 7 * 86_400
+
+        static var refreshTokenExpiresAt: Date? {
+            get {
+                let rawValue = UserDefaults.standard.double(forKey: refreshTokenExpiresAtKey)
+                guard rawValue > 0 else { return nil }
+                return Date(timeIntervalSince1970: rawValue)
+            }
+            set {
+                if let newValue {
+                    UserDefaults.standard.set(newValue.timeIntervalSince1970, forKey: refreshTokenExpiresAtKey)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: refreshTokenExpiresAtKey)
                 }
             }
         }

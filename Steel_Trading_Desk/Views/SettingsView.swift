@@ -384,7 +384,8 @@ struct SettingsView: View {
     private var schwabOAuthControls: some View {
         VStack(alignment: .leading, spacing: 9) {
             if AppConfig.Schwab.hasOAuthTokens {
-                SystemsReadoutRow(label: "Token", value: schwabTokenExpiryText, accent: DesignSystem.long)
+                SystemsReadoutRow(label: "Access", value: schwabTokenExpiryText, accent: DesignSystem.long)
+                SystemsReadoutRow(label: "7d Auth", value: schwabRefreshTokenTTLText, accent: schwabRefreshTokenTTLAccent)
 
                 AdaptiveControlRow {
                     Button {
@@ -406,6 +407,21 @@ struct SettingsView: View {
                     .tint(DesignSystem.amber)
                     .disabled(isTestingSchwabFeed)
                 }
+
+                Button {
+                    if oauthSession.isRunning {
+                        oauthSession.cancel()
+                        schwabCredentialMessage = "Schwab sign-in canceled."
+                    } else {
+                        openSchwabAuthorization()
+                    }
+                } label: {
+                    Label(oauthSession.isRunning ? "Cancel Sign In" : "Renew 7d OAuth Window", systemImage: "key.radiowaves.forward")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(schwabRefreshTokenTTLAccent)
+                .disabled(isConnectingSchwab)
             } else {
                 #if os(macOS)
                 VStack(alignment: .leading, spacing: 5) {
@@ -716,6 +732,27 @@ struct SettingsView: View {
         return "\(minutes)m"
     }
 
+    private var schwabRefreshTokenTTLText: String {
+        guard let expiresAt = AppConfig.Schwab.refreshTokenExpiresAt else {
+            return "Renew Sun/Mon (7d window)"
+        }
+        let remaining = expiresAt.timeIntervalSinceNow
+        if remaining <= 0 { return "EXPIRED — Renew now" }
+        let days = Int(remaining) / 86_400
+        let hours = (Int(remaining) % 86_400) / 3_600
+        return "\(days)d \(hours)h left"
+    }
+
+    private var schwabRefreshTokenTTLAccent: Color {
+        guard let expiresAt = AppConfig.Schwab.refreshTokenExpiresAt else {
+            return DesignSystem.amber
+        }
+        let remaining = expiresAt.timeIntervalSinceNow
+        if remaining <= 0 { return DesignSystem.short }
+        if remaining < 36 * 3_600 { return DesignSystem.amber }
+        return DesignSystem.long
+    }
+
     private var schwabPortalCallbackCopy: String {
         #if os(macOS)
         return "Register exactly https://127.0.0.1:8182 in the Schwab Developer Portal. Steel always signs in through this Mac's local listener — it never redirects through a website."
@@ -841,6 +878,7 @@ struct SettingsView: View {
         AppConfig.Schwab.developerCredentialsStored = false
         AppConfig.Schwab.oauthTokensStored = false
         AppConfig.Schwab.accessTokenExpiresAt = nil
+        AppConfig.Schwab.refreshTokenExpiresAt = nil
         AppConfig.Schwab.lastOAuthError = ""
         liveTape.isEnabled = false
         schwabAppKeyInput = ""

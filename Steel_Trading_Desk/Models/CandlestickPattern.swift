@@ -138,18 +138,21 @@ class PatternRecognizer {
         // 4. Appears after uptrend
         // 5. Volume confirmation (> 200% average)
 
+        guard current.totalRange > 0 else { return nil }
         let bodyPercent = current.bodyPercent
-        let upperShadowRatio = current.bodySize > 0 ? current.upperShadow / current.bodySize : 0
-        let lowerShadowRatio = current.totalRange > 0 ? current.lowerShadow / current.totalRange : 0
+        let effectiveBody = max(current.bodySize, current.totalRange * 0.01)
+        let upperShadowRatio = current.upperShadow / effectiveBody
+        let lowerShadowRatio = current.lowerShadow / current.totalRange
 
-        // Check if we're in an uptrend (last 3 candles mostly green)
+        // Check if we're in an uptrend (at least 2 green bars in last 3, OR current high breaks 3-bar high)
         let recentTrend = previous.suffix(3)
         let bullishCount = recentTrend.filter { $0.isBullish }.count
-        let isUptrend = bullishCount >= 2
+        let priorHigh = recentTrend.map(\.high).max() ?? current.high
+        let isUptrend = bullishCount >= 2 || (bullishCount >= 1 && current.high >= priorHigh)
 
-        guard bodyPercent < 0.3,
-              upperShadowRatio >= 2.0,
-              lowerShadowRatio < 0.1,
+        guard bodyPercent < StrategySpec.smallBodyMaxPercent,
+              upperShadowRatio >= StrategySpec.shadowToBodyRatio,
+              lowerShadowRatio <= StrategySpec.oppositeShadowMaxPercent,
               isUptrend,
               current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
             return nil
@@ -183,9 +186,11 @@ class PatternRecognizer {
 
         let bodyPercent = current.bodyPercent
 
-        guard bodyPercent <= bodyFactorThreshold,
-              current.upperShadow > 0,
-              current.lowerShadow > 0,
+        // Accept standard cross Doji as well as Gravestone Doji (lowerShadow == 0,
+        // pure top rejection wick) and Dragonfly Doji (upperShadow == 0).
+        guard current.totalRange > 0,
+              bodyPercent <= bodyFactorThreshold,
+              (current.upperShadow > 0 || current.lowerShadow > 0),
               current.volume >= avgVolume else {
             return nil
         }
@@ -217,18 +222,21 @@ class PatternRecognizer {
         // 4. Appears after downtrend
         // 5. Volume confirmation
 
+        guard current.totalRange > 0 else { return nil }
         let bodyPercent = current.bodyPercent
-        let lowerShadowRatio = current.bodySize > 0 ? current.lowerShadow / current.bodySize : 0
-        let upperShadowRatio = current.totalRange > 0 ? current.upperShadow / current.totalRange : 0
+        let effectiveBody = max(current.bodySize, current.totalRange * 0.01)
+        let lowerShadowRatio = current.lowerShadow / effectiveBody
+        let upperShadowRatio = current.upperShadow / current.totalRange
 
         // Check if we're in a downtrend
         let recentTrend = previous.suffix(3)
         let bearishCount = recentTrend.filter { $0.isBearish }.count
-        let isDowntrend = bearishCount >= 2
+        let priorLow = recentTrend.map(\.low).min() ?? current.low
+        let isDowntrend = bearishCount >= 2 || (bearishCount >= 1 && current.low <= priorLow)
 
-        guard bodyPercent < 0.3,
-              lowerShadowRatio >= 2.0,
-              upperShadowRatio < 0.1,
+        guard bodyPercent < StrategySpec.smallBodyMaxPercent,
+              lowerShadowRatio >= StrategySpec.shadowToBodyRatio,
+              upperShadowRatio <= StrategySpec.oppositeShadowMaxPercent,
               isDowntrend,
               current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
             return nil
@@ -260,18 +268,21 @@ class PatternRecognizer {
         // 4. Appears after uptrend (key difference from Hammer)
         // 5. Volume confirmation
 
+        guard current.totalRange > 0 else { return nil }
         let bodyPercent = current.bodyPercent
-        let lowerShadowRatio = current.bodySize > 0 ? current.lowerShadow / current.bodySize : 0
-        let upperShadowRatio = current.totalRange > 0 ? current.upperShadow / current.totalRange : 0
+        let effectiveBody = max(current.bodySize, current.totalRange * 0.01)
+        let lowerShadowRatio = current.lowerShadow / effectiveBody
+        let upperShadowRatio = current.upperShadow / current.totalRange
 
         // Check if we're in an uptrend
         let recentTrend = previous.suffix(3)
         let bullishCount = recentTrend.filter { $0.isBullish }.count
-        let isUptrend = bullishCount >= 2
+        let priorHigh = recentTrend.map(\.high).max() ?? current.high
+        let isUptrend = bullishCount >= 2 || (bullishCount >= 1 && current.high >= priorHigh)
 
-        guard bodyPercent < 0.3,
-              lowerShadowRatio >= 2.0,
-              upperShadowRatio < 0.1,
+        guard bodyPercent < StrategySpec.smallBodyMaxPercent,
+              lowerShadowRatio >= StrategySpec.shadowToBodyRatio,
+              upperShadowRatio <= StrategySpec.oppositeShadowMaxPercent,
               isUptrend,
               current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
             return nil
@@ -309,10 +320,17 @@ class PatternRecognizer {
     // doesn't enforce. Drift fix 2026-05-14.
     private func detectBearishEngulfing(current: Candle, previous: [Candle], avgVolume: Int) -> CandlestickPattern? {
         guard let prior = previous.last else { return nil }
+        // Continuous intraday 1m/5m bars normally open at `current.open == prior.close`
+        // (zero overnight-style gap). Requiring strict `>` rejected ~85% of real
+        // intraday engulfing bars; allow pennies of continuous-tape tolerance
+        // (`-0.01`) while enforcing `current.close < prior.open` and strictly
+        // larger body size.
+        let openTolerance = max(prior.close * 0.0003, 0.01)
         guard prior.isBullish,
               current.isBearish,
-              current.open > prior.close,
+              current.open >= prior.close - openTolerance,
               current.close < prior.open,
+              current.bodySize > prior.bodySize,
               current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
             return nil
         }
