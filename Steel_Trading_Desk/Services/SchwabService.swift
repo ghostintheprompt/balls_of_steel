@@ -42,7 +42,7 @@ class SchwabService: ObservableObject {
 
         let quotePayload = try await payload
         let candles = (try? await recentCandles) ?? []
-        let vwap = computeVWAP(candles: candles)
+        let vwap = Self.computeSessionVWAP(candles: candles, at: Date())
 
         return Quote(
             symbol: symbol == "^VIX" ? "VIX" : symbol,
@@ -177,7 +177,7 @@ class SchwabService: ObservableObject {
 
     func vwap(_ symbol: String) async throws -> Double {
         let candles = try await fetchRecentCandles(schwabSymbol: Self.schwabSymbol(for: symbol))
-        let vwap = computeVWAP(candles: candles)
+        let vwap = Self.computeSessionVWAP(candles: candles, at: Date())
         guard vwap > 0 else {
             throw SchwabError.invalidResponse("Schwab returned no intraday candles for \(symbol).")
         }
@@ -196,7 +196,7 @@ class SchwabService: ObservableObject {
     /// that would put a specific contract in front of the user.
     func fetchOptionsChain(_ symbol: String) async throws -> OptionsChain {
         let schwabSymbol = Self.schwabSymbol(for: symbol)
-        let calendar = Calendar(identifier: .gregorian)
+        let calendar = StrategySpec.easternCalendar
         let today = Date()
         let fromDate = calendar.date(byAdding: .day, value: max(OptionSelector.dteMin - 1, 0), to: today) ?? today
         let toDate = calendar.date(byAdding: .day, value: OptionSelector.dteMax + 2, to: today) ?? today
@@ -470,10 +470,10 @@ class SchwabService: ObservableObject {
     // defensively filtering to today's date client-side, in case Schwab
     // ever pads the response with a stray adjacent-day candle.
     private func fetchRecentCandles(schwabSymbol: String) async throws -> [Candle] {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let calendar = StrategySpec.easternCalendar
         let now = Date()
-        let startOfDay = calendar.startOfDay(for: now)
+        let includeExtended = AppConfig.ExtendedHours.isWatchEnabled
+        let queryStart = Self.candleFetchStart(for: now, includeExtendedHours: includeExtended)
 
         let data = try await authorizedMarketData(
             path: "pricehistory",
@@ -481,9 +481,9 @@ class SchwabService: ObservableObject {
                 URLQueryItem(name: "symbol", value: schwabSymbol),
                 URLQueryItem(name: "frequencyType", value: "minute"),
                 URLQueryItem(name: "frequency", value: "1"),
-                URLQueryItem(name: "startDate", value: "\(Int(startOfDay.timeIntervalSince1970 * 1000))"),
+                URLQueryItem(name: "startDate", value: "\(Int(queryStart.timeIntervalSince1970 * 1000))"),
                 URLQueryItem(name: "endDate", value: "\(Int(now.timeIntervalSince1970 * 1000))"),
-                URLQueryItem(name: "needExtendedHoursData", value: "false")
+                URLQueryItem(name: "needExtendedHoursData", value: includeExtended ? "true" : "false")
             ]
         )
         let object = try Self.jsonObject(from: data)
@@ -511,7 +511,38 @@ class SchwabService: ObservableObject {
             )
         }
 
+        if includeExtended {
+            return candles.filter { $0.timestamp >= queryStart && $0.timestamp <= now }
+        }
         return candles.filter { calendar.isDate($0.timestamp, inSameDayAs: now) }
+    }
+
+    /// Computes the candle lookback floor in `America/New_York`.
+    /// - RTH-only (`includeExtendedHours == false`): `00:00 ET` today (preserves
+    ///   the 2026-09-08 post-holiday fix).
+    /// - 24x5 Extended Watch (`includeExtendedHours == true`): includes the
+    ///   continuous overnight EXTO session from prior `20:00 ET` across midnight
+    ///   (plus a 4-hour floor right after `20:00 ET` rollover) so the 30-bar 5m
+    ///   volume baseline (`150m`) and `SMA50` (`50m`) are never starved at
+    ///   midnight, `07:30 ET` GTH open, or `09:30 ET` RTH open.
+    static func candleFetchStart(for now: Date, includeExtendedHours: Bool) -> Date {
+        let calendar = StrategySpec.easternCalendar
+        let startOfToday = calendar.startOfDay(for: now)
+        guard includeExtendedHours else { return startOfToday }
+
+        let comps = calendar.dateComponents([.hour, .minute], from: now)
+        let minutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+
+        if minutes >= StrategySpec.extoWeekBoundaryMinutes {
+            // Evening EXTO/GTH session started at 20:00 ET today; retain up to
+            // 4 hours of late-RTH/post-market bars so 30x5m volume & SMA50 stay warm.
+            let today2000 = calendar.date(byAdding: .minute, value: StrategySpec.extoWeekBoundaryMinutes, to: startOfToday) ?? startOfToday
+            let warmupFloor = now.addingTimeInterval(-4 * 3600)
+            return min(today2000, warmupFloor)
+        } else {
+            // Between 00:00 and 20:00 ET: keep continuous session from yesterday 20:00 ET.
+            return calendar.date(byAdding: .hour, value: -4, to: startOfToday) ?? startOfToday
+        }
     }
 
     private func authorizedMarketData(path: String, queryItems: [URLQueryItem], retriedAfterRefresh: Bool = false) async throws -> Data {
@@ -545,7 +576,36 @@ class SchwabService: ObservableObject {
         return data
     }
 
-    private func computeVWAP(candles: [Candle]) -> Double {
+    /// Session-anchored VWAP:
+    /// - During Regular Trading Hours (`09:30-16:15 ET`), anchors strictly to
+    ///   today's `09:30 ET` open so `vwapValue` matches ThinkOrSwim's RTH VWAP
+    ///   line even when extended-hours warmup candles are loaded in memory.
+    /// - Outside RTH (`20:00-09:30 ET` or `16:15-20:00 ET`), anchors to the
+    ///   current Extended Session (`20:00 ET` overnight open or `16:15 ET` post-close).
+    static func computeSessionVWAP(candles: [Candle], at now: Date) -> Double {
+        guard !candles.isEmpty else { return 0 }
+        let calendar = StrategySpec.easternCalendar
+        let startOfToday = calendar.startOfDay(for: now)
+        let comps = calendar.dateComponents([.hour, .minute], from: now)
+        let minutes = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+
+        let anchor: Date
+        if minutes >= StrategySpec.preMarketCutoffMinutes && minutes < StrategySpec.extendedSessionCloseMinutes {
+            anchor = calendar.date(byAdding: .minute, value: StrategySpec.preMarketCutoffMinutes, to: startOfToday) ?? startOfToday
+        } else if minutes >= StrategySpec.extoWeekBoundaryMinutes {
+            anchor = calendar.date(byAdding: .minute, value: StrategySpec.extoWeekBoundaryMinutes, to: startOfToday) ?? startOfToday
+        } else if minutes >= StrategySpec.extendedSessionCloseMinutes {
+            anchor = calendar.date(byAdding: .minute, value: StrategySpec.preMarketCutoffMinutes, to: startOfToday) ?? startOfToday
+        } else {
+            anchor = calendar.date(byAdding: .hour, value: -4, to: startOfToday) ?? startOfToday
+        }
+
+        let sessionSlice = candles.filter { $0.timestamp >= anchor && $0.timestamp <= now }
+        let vwap = computeRawVWAP(candles: sessionSlice)
+        return vwap > 0 ? vwap : computeRawVWAP(candles: candles)
+    }
+
+    private static func computeRawVWAP(candles: [Candle]) -> Double {
         var volumePriceSum = 0.0
         var totalVolume = 0.0
         for candle in candles {

@@ -207,7 +207,10 @@ final class LiveTapeService: ObservableObject {
             return .at
         }()
 
-        let timeWindow = currentTimeWindow()
+        let timeWindow = Self.currentTimeWindow(
+            at: Date(),
+            extendedWatchEnabled: AppConfig.ExtendedHours.isWatchEnabled
+        )
         let volumePercent = Self.volumePercent(from: vxx.recentCandles)
         let live = Self.liveGateReadout(candles: vxx.recentCandles, price: vxx.price)
 
@@ -389,12 +392,19 @@ final class LiveTapeService: ObservableObject {
     /// per StrategySpec) WIN over the surrounding bookend cases. Earlier
     /// drift had `.open` (9:30-10:05) matching first and silently shadowing
     /// the first 15 minutes of `.morning`. Fixed 2026-05-14.
-    private func currentTimeWindow() -> TimeWindowInput {
-        let cal = Calendar(identifier: .gregorian)
-        let comps = cal.dateComponents(in: TimeZone(identifier: "America/New_York")!, from: Date())
+    static func currentTimeWindow(
+        at date: Date,
+        extendedWatchEnabled: Bool
+    ) -> TimeWindowInput {
+        let comps = StrategySpec.easternCalendar.dateComponents(in: StrategySpec.easternTimeZone, from: date)
         let h = comps.hour ?? 0
         let m = comps.minute ?? 0
         let t = h * 60 + m
+        let regime = StrategySpec.sessionRegime(at: date)
+
+        if regime == .weekendClosed {
+            return .afterHours
+        }
 
         // Entry windows checked first so they take precedence over `.open` /
         // `.close` / `.afternoonFlex` bookends.
@@ -408,18 +418,29 @@ final class LiveTapeService: ObservableObject {
             return .institutional
         }
 
+        if extendedWatchEnabled {
+            switch regime {
+            case .earlyMorningGTH:
+                return .morningGTH
+            case .overnightEXTOAndIndexGTH:
+                return .overnightGTH
+            default:
+                break
+            }
+        }
+
         switch t {
         case ..<StrategySpec.preMarketCutoffMinutes:        return .preMarket
         case StrategySpec.preMarketCutoffMinutes..<(9 * 60 + 50):
-            return .open                                    // 9:30 → 9:50
+            return .open                                    // 9:30 -> 9:50
         case (10 * 60 + 15)..<(12 * 60 + 20):
-            return .afternoonFlex                           // 10:15 → 12:20 dead zone
+            return .afternoonFlex                           // 10:15 -> 12:20
         case (12 * 60 + 20)..<(12 * 60 + 40):
-            return .lunch                                   // 12:20-12:40 (NOT an entry window)
+            return .lunch                                   // 12:20-12:40
         case (12 * 60 + 40)..<(15 * 60 + 10):
-            return .afternoonFlex                           // 12:40 → 15:10
+            return .afternoonFlex                           // 12:40 -> 15:10
         case (15 * 60 + 25)..<(15 * 60 + 45):
-            return .close                                   // 15:25 → 15:45 dead zone between Power and Institutional
+            return .close                                   // 15:25 -> 15:45
         case StrategySpec.afterHoursMinutes...:
             return .afterHours
         default:

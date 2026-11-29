@@ -102,9 +102,7 @@ xcrun simctl io <device-id> recordVideo steel_demo_sim.mov
 # Ctrl+C in the terminal to stop the recording
 ```
 
-`xcrun simctl list devices available` gets you the device id; the same
-booted-simulator setup `scripts/capture_app_store_screenshots.sh` already
-uses (UDID `AD634430-4C6A-417F-B66D-004DA65217D6` by default) works here too.
+`xcrun simctl list devices available` gets you the device id.
 The simulator won't have real Schwab data unless you've seeded dev
 credentials into it the same way `run_local.sh` seeds the Mac build, so a
 device recording is the stronger choice when live data matters more than
@@ -128,7 +126,6 @@ the last.
 
 ## Where it goes after
 
-Drop the final file in `app_store_assets/` alongside the screenshots if it's
-going in front of App Review eventually, and link or embed it from the
-README's top section once it exists — a 20-second clip of the gate actually
-gating does more for this repo than the whole feature table under it.
+Link or embed the final cut from the README's top section once it exists — a
+20-second clip of the gate actually gating does more for this repo than the
+whole feature table under it.

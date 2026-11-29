@@ -426,6 +426,7 @@ struct ManualDataEntryView: View {
                     .font(DesignSystem.Typography.headlineFont)
                     .foregroundColor(DesignSystem.primaryText)
                 Picker("Window", selection: $viewModel.timeWindow) {
+                    Text("Early GTH (7:30-9:25)").tag(TimeWindowInput.morningGTH)
                     Text("Open (9:35-10:05)").tag(TimeWindowInput.open)
                     Text("Pre-Market").tag(TimeWindowInput.preMarket)
                     Text("Morning (9:50-10:15)").tag(TimeWindowInput.morning)
@@ -434,6 +435,7 @@ struct ManualDataEntryView: View {
                     Text("Power Hour (3:10-3:25)").tag(TimeWindowInput.powerHour)
                     Text("Close (3:30-3:55)").tag(TimeWindowInput.close)
                     Text("Institutional (3:45-4:10)").tag(TimeWindowInput.institutional)
+                    Text("Overnight EXTO/GTH (8:15p-7:30a)").tag(TimeWindowInput.overnightGTH)
                     Text("After Hours").tag(TimeWindowInput.afterHours)
                 }
                 .pickerStyle(.menu)
@@ -1333,10 +1335,11 @@ enum ArrowSignalInput: String, Codable, CaseIterable {
 }
 
 enum TimeWindowInput: String, Codable, CaseIterable {
-    case open, preMarket, morning, lunch, afternoonFlex, powerHour, close, institutional, afterHours
+    case morningGTH, open, preMarket, morning, lunch, afternoonFlex, powerHour, close, institutional, overnightGTH, afterHours
 
     var displayName: String {
         switch self {
+        case .morningGTH: return "Early GTH (7:30-9:25)"
         case .open: return "Open (9:35-10:05)"
         case .preMarket: return "Pre-Market"
         case .morning: return "Morning (9:50-10:15)"
@@ -1345,12 +1348,14 @@ enum TimeWindowInput: String, Codable, CaseIterable {
         case .powerHour: return "Power Hour (3:10-3:25)"
         case .close: return "Close (3:30-3:55)"
         case .institutional: return "Institutional (3:45-4:10)"
+        case .overnightGTH: return "Overnight EXTO/GTH (8:15p-7:30a)"
         case .afterHours: return "After Hours"
         }
     }
 
     var shortName: String {
         switch self {
+        case .morningGTH: return "GTH-AM"
         case .open: return "OPEN"
         case .preMarket: return "PRE"
         case .morning: return "MORN"
@@ -1359,42 +1364,26 @@ enum TimeWindowInput: String, Codable, CaseIterable {
         case .powerHour: return "POWER"
         case .close: return "CLOSE"
         case .institutional: return "FLOW"
+        case .overnightGTH: return "24x5"
         case .afterHours: return "AFTER"
         }
     }
 
-    /// Revised 2026-09-08, Michael's explicit call after a real live session:
-    /// the three anchor windows (Morning 9:50-10:15, Power Hour 3:10-3:25,
-    /// Institutional Flow 3:45-4:10) stay the proven, lower-bar setups --
-    /// but the system can evaluate any time the market is actually open,
-    /// weighted differently rather than hard-blocked. A real ~2% VXX move on
-    /// 889% volume got blocked outright on 2026-09-08 purely for being 20
-    /// minutes before Power Hour (see docs/trading docs/fails/
-    /// fail-01-2026-09-08-afternoon-flex-block.md) -- too rigid in the other
-    /// direction from the 2026-05-14 drift fix this replaces. Off-anchor
-    /// windows aren't free passes: `requiredVolumePercent` below raises the
-    /// bar to the same 300% Institutional already requires, so a trade
-    /// outside the anchors needs more proof, not less. Only pre-market and
-    /// after-hours stay hard-excluded -- that's not the market being open.
-    var isVXXEntryWindow: Bool {
+    func isEntryWindow(extendedWatchEnabled: Bool) -> Bool {
         switch self {
         case .preMarket, .afterHours:
             return false
+        case .morningGTH, .overnightGTH:
+            return extendedWatchEnabled
         case .open, .morning, .lunch, .afternoonFlex, .powerHour, .close, .institutional:
             return true
         }
     }
 
-    /// Doc-published reliability numbers only. Originally just the three
-    /// anchors (Morning 85, Power 80, Institutional 90) from
-    /// `thinkorswim_complete_setup_2026.md` -- returning fabricated numbers
-    /// for the other windows violated [[feedback-tone-rules]] ("no win-rate %
-    /// in primary UI"). Extended 2026-09-09 with Lunch (70%) and the
-    /// off-anchor bucket (50%), both real published numbers from
-    /// `vxx_trading_philosophy_discipline.md` (lines 282-320, "TIME WINDOWS:
-    /// WHY THEY EXIST") that just weren't mirrored into code yet -- not new
-    /// fabrication, closing the drift gap the 2026-05-14 fix didn't know
-    /// about. `.preMarket`/`.afterHours` stay nil -- not tradeable at all.
+    var isVXXEntryWindow: Bool {
+        isEntryWindow(extendedWatchEnabled: AppConfig.ExtendedHours.isWatchEnabled)
+    }
+
     var reliability: String? {
         switch self {
         case .institutional: return "\(StrategySpec.institutionalWindow.publishedReliabilityPercent ?? 90)%"
@@ -1403,15 +1392,11 @@ enum TimeWindowInput: String, Codable, CaseIterable {
         case .lunch:         return "\(StrategySpec.lunchWindow.publishedReliabilityPercent ?? 70)%"
         case .open, .afternoonFlex, .close:
             return "\(StrategySpec.offAnchorWindow.publishedReliabilityPercent ?? 50)%"
-        case .preMarket, .afterHours:
+        case .morningGTH, .overnightGTH, .preMarket, .afterHours:
             return nil
         }
     }
 
-    /// True for the three proven, lower-bar setups the doc originally built
-    /// around. Everything else is real and alertable (2026-09-08) but rides
-    /// on the off-anchor volume bar and a capped position size, not the
-    /// anchor windows' proven time-based edge.
     var isAnchorWindow: Bool {
         switch self {
         case .morning, .powerHour, .institutional: return true
@@ -1419,41 +1404,32 @@ enum TimeWindowInput: String, Codable, CaseIterable {
         }
     }
 
-    /// Volume requirement for criteria-1 (volume) gate, percent of 30-period
-    /// average. The three proven anchor windows keep their doc thresholds
-    /// (Morning + Power = 200%, Institutional = 300%). Revised 2026-09-08:
-    /// every other window is now a real, alertable window too (see
-    /// `isVXXEntryWindow`) but isn't a free pass -- it has to clear the same
-    /// 300% bar Institutional already requires, since it doesn't have an
-    /// anchor window's proven time-based edge to lean on.
     var requiredVolumePercent: Double {
         switch self {
         case .morning:       return StrategySpec.morningWindow.volumeThresholdPercent
         case .powerHour:     return StrategySpec.powerHourWindow.volumeThresholdPercent
         case .institutional: return StrategySpec.institutionalWindow.volumeThresholdPercent
         case .lunch:          return StrategySpec.lunchWindow.volumeThresholdPercent
+        case .morningGTH:    return StrategySpec.morningGTHWindow.volumeThresholdPercent
+        case .overnightGTH:  return StrategySpec.overnightWatchWindow.volumeThresholdPercent
         case .open, .afternoonFlex, .close:
             return StrategySpec.offAnchorWindow.volumeThresholdPercent
         default:             return StrategySpec.morningWindow.volumeThresholdPercent
         }
     }
 
-    /// Fraction of the ratio tier's max position dollars this window is
-    /// capped to. 1.0 for the three anchor windows (full doc-table size).
-    /// Added 2026-09-09 -- previously every window sized identically off the
-    /// ratio tier alone; `10:30 AM` (off-anchor) could size a "PREMIUM FADE"
-    /// exactly like 3:50 PM Institutional Flow, even though the doc's own
-    /// reliability table rates them 50% vs 90%. Hardens the 2026-09-08 call
-    /// ("alertable outside anchors, not blocked") so alertable doesn't
-    /// silently mean full-size.
     var positionSizeMultiplier: Double {
         switch self {
         case .morning, .powerHour, .institutional:
-            return StrategySpec.morningWindow.positionSizeMultiplier // 1.0, same for all three anchors
+            return StrategySpec.morningWindow.positionSizeMultiplier
         case .lunch:
             return StrategySpec.lunchWindow.positionSizeMultiplier
         case .open, .afternoonFlex, .close:
             return StrategySpec.offAnchorWindow.positionSizeMultiplier
+        case .morningGTH:
+            return AppConfig.ExtendedHours.isWatchEnabled ? StrategySpec.morningGTHWindow.positionSizeMultiplier : 0
+        case .overnightGTH:
+            return AppConfig.ExtendedHours.isWatchEnabled ? StrategySpec.overnightWatchWindow.positionSizeMultiplier : 0
         case .preMarket, .afterHours:
             return 0
         }

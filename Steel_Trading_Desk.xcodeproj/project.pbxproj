@@ -13,10 +13,7 @@
 		00000000000000001A000075 /* EventDay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000076 /* EventDay.swift */; };
 		00000000000000001A000077 /* PromptSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000078 /* PromptSystem.swift */; };
 		00000000000000001A000079 /* TechnicalIndicators.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A00007A /* TechnicalIndicators.swift */; };
-		00000000000000001A00007D /* ArcadeEnergyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A00007E /* ArcadeEnergyService.swift */; };
-		00000000000000001A00007F /* DisclaimerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000080 /* DisclaimerView.swift */; };
 		00000000000000001A000081 /* ManualDataEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000082 /* ManualDataEntryView.swift */; };
-		00000000000000001A000083 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000084 /* OnboardingView.swift */; };
 		00000000000000001A000085 /* PromptCoachView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000086 /* PromptCoachView.swift */; };
 		00000000000000001A00008D /* SharedSignalRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A00008E /* SharedSignalRowView.swift */; };
 		00000000000000001A000093 /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000001A000094 /* DesignSystem.swift */; };
@@ -32,9 +29,7 @@
 		1A000015000000000000001A /* MarketPhase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000016000000000000001A /* MarketPhase.swift */; };
 		1A000017000000000000001A /* OptionTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000018000000000000001A /* OptionTypes.swift */; };
 		1A000019000000000000001A /* Quote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00001A000000000000001A /* Quote.swift */; };
-		1A00001B000000000000001A /* SchwabModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00001C000000000000001A /* SchwabModels.swift */; };
 		1A00001D000000000000001A /* Signal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00001E000000000000001A /* Signal.swift */; };
-		1A00001F000000000000001A /* SignalEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000020000000000000001A /* SignalEntry.swift */; };
 		1A000021000000000000001A /* Strategy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000022000000000000001A /* Strategy.swift */; };
 		1A000023000000000000001A /* StrategyParams.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000024000000000000001A /* StrategyParams.swift */; };
 		1A000025000000000000001A /* Trade.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000026000000000000001A /* Trade.swift */; };
@@ -43,9 +38,6 @@
 		1A00002F000000000000001A /* ExitSignalService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000030000000000000001A /* ExitSignalService.swift */; };
 		1A000031000000000000001A /* MarketDataService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000032000000000000001A /* MarketDataService.swift */; };
 		1A000033000000000000001A /* MarketPulse.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000034000000000000001A /* MarketPulse.swift */; };
-		1A000035000000000000001A /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000036000000000000001A /* NotificationService.swift */; };
-		1A000037000000000000001A /* OptionsCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000038000000000000001A /* OptionsCalculator.swift */; };
-		1A000039000000000000001A /* OrderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00003A000000000000001A /* OrderService.swift */; };
 		1A00003B000000000000001A /* SchwabService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00003C000000000000001A /* SchwabService.swift */; };
 		1A00003D000000000000001A /* SignalMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00003E000000000000001A /* SignalMonitor.swift */; };
 		1A00003F000000000000001A /* SignalNotification.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000040000000000000001A /* SignalNotification.swift */; };
@@ -53,7 +45,6 @@
 		1A000043000000000000001A /* TimeManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000044000000000000001A /* TimeManager.swift */; };
 		1A000045000000000000001A /* VWAPCalculator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000046000000000000001A /* VWAPCalculator.swift */; };
 		1A000047000000000000001A /* ActiveTradesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000048000000000000001A /* ActiveTradesView.swift */; };
-		1A000049000000000000001A /* AlertView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00004A000000000000001A /* AlertView.swift */; };
 		1A00004B000000000000001A /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00004C000000000000001A /* MainView.swift */; };
 		1A00004D000000000000001A /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A00004E000000000000001A /* SettingsView.swift */; };
 		1A00004F000000000000001A /* TradingDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000050000000000000001A /* TradingDashboard.swift */; };
@@ -91,10 +82,7 @@
 		00000000000000001A000076 /* EventDay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventDay.swift; sourceTree = "<group>"; };
 		00000000000000001A000078 /* PromptSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptSystem.swift; sourceTree = "<group>"; };
 		00000000000000001A00007A /* TechnicalIndicators.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TechnicalIndicators.swift; sourceTree = "<group>"; };
-		00000000000000001A00007E /* ArcadeEnergyService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArcadeEnergyService.swift; sourceTree = "<group>"; };
-		00000000000000001A000080 /* DisclaimerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisclaimerView.swift; sourceTree = "<group>"; };
 		00000000000000001A000082 /* ManualDataEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualDataEntryView.swift; sourceTree = "<group>"; };
-		00000000000000001A000084 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
 		00000000000000001A000086 /* PromptCoachView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptCoachView.swift; sourceTree = "<group>"; };
 		00000000000000001A00008E /* SharedSignalRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSignalRowView.swift; sourceTree = "<group>"; };
 		00000000000000001A000094 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
@@ -111,9 +99,7 @@
 		1A000016000000000000001A /* MarketPhase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketPhase.swift; sourceTree = "<group>"; };
 		1A000018000000000000001A /* OptionTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OptionTypes.swift; sourceTree = "<group>"; };
 		1A00001A000000000000001A /* Quote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Quote.swift; sourceTree = "<group>"; };
-		1A00001C000000000000001A /* SchwabModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchwabModels.swift; sourceTree = "<group>"; };
 		1A00001E000000000000001A /* Signal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Signal.swift; sourceTree = "<group>"; };
-		1A000020000000000000001A /* SignalEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalEntry.swift; sourceTree = "<group>"; };
 		1A000022000000000000001A /* Strategy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Strategy.swift; sourceTree = "<group>"; };
 		1A000024000000000000001A /* StrategyParams.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrategyParams.swift; sourceTree = "<group>"; };
 		1A000026000000000000001A /* Trade.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Trade.swift; sourceTree = "<group>"; };
@@ -122,9 +108,6 @@
 		1A000030000000000000001A /* ExitSignalService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExitSignalService.swift; sourceTree = "<group>"; };
 		1A000032000000000000001A /* MarketDataService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketDataService.swift; sourceTree = "<group>"; };
 		1A000034000000000000001A /* MarketPulse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketPulse.swift; sourceTree = "<group>"; };
-		1A000036000000000000001A /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
-		1A000038000000000000001A /* OptionsCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OptionsCalculator.swift; sourceTree = "<group>"; };
-		1A00003A000000000000001A /* OrderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrderService.swift; sourceTree = "<group>"; };
 		1A00003C000000000000001A /* SchwabService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SchwabService.swift; sourceTree = "<group>"; };
 		1A00003E000000000000001A /* SignalMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalMonitor.swift; sourceTree = "<group>"; };
 		1A000040000000000000001A /* SignalNotification.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignalNotification.swift; sourceTree = "<group>"; };
@@ -132,7 +115,6 @@
 		1A000044000000000000001A /* TimeManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeManager.swift; sourceTree = "<group>"; };
 		1A000046000000000000001A /* VWAPCalculator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VWAPCalculator.swift; sourceTree = "<group>"; };
 		1A000048000000000000001A /* ActiveTradesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveTradesView.swift; sourceTree = "<group>"; };
-		1A00004A000000000000001A /* AlertView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlertView.swift; sourceTree = "<group>"; };
 		1A00004C000000000000001A /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
 		1A00004E000000000000001A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		1A000050000000000000001A /* TradingDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradingDashboard.swift; sourceTree = "<group>"; };
@@ -245,9 +227,7 @@
 				1A000016000000000000001A /* MarketPhase.swift */,
 				1A000018000000000000001A /* OptionTypes.swift */,
 				1A00001A000000000000001A /* Quote.swift */,
-				1A00001C000000000000001A /* SchwabModels.swift */,
 				1A00001E000000000000001A /* Signal.swift */,
-				1A000020000000000000001A /* SignalEntry.swift */,
 				1A000022000000000000001A /* Strategy.swift */,
 				1A000024000000000000001A /* StrategyParams.swift */,
 				1A000026000000000000001A /* Trade.swift */,
@@ -274,10 +254,7 @@
 				1A000030000000000000001A /* ExitSignalService.swift */,
 				1A000032000000000000001A /* MarketDataService.swift */,
 				1A000034000000000000001A /* MarketPulse.swift */,
-				1A000036000000000000001A /* NotificationService.swift */,
-				1A000038000000000000001A /* OptionsCalculator.swift */,
 				1A000201000000000000001A /* OptionSelector.swift */,
-				1A00003A000000000000001A /* OrderService.swift */,
 				1A00003C000000000000001A /* SchwabService.swift */,
 				1A0A07000000000000000002 /* SchwabOAuthSessionCoordinator.swift */,
 				1A00003E000000000000001A /* SignalMonitor.swift */,
@@ -289,7 +266,6 @@
 				B000000000000001A000003 /* KeychainService.swift */,
 				B000000000000001A000005 /* TradeJournal.swift */,
 				B000000000000001A000009 /* UpdateChecker.swift */,
-				00000000000000001A00007E /* ArcadeEnergyService.swift */,
 				1AMD01000000000000000002 /* MarketDataProvider.swift */,
 				1ALT01000000000000000002 /* LiveTapeService.swift */,
 				1AEN01000000000000000002 /* EnvSeeder.swift */,
@@ -303,13 +279,10 @@
 			isa = PBXGroup;
 			children = (
 				1A000048000000000000001A /* ActiveTradesView.swift */,
-				1A00004A000000000000001A /* AlertView.swift */,
 				1A00004C000000000000001A /* MainView.swift */,
 				1A00004E000000000000001A /* SettingsView.swift */,
 				1A000050000000000000001A /* TradingDashboard.swift */,
-				00000000000000001A000080 /* DisclaimerView.swift */,
 				00000000000000001A000082 /* ManualDataEntryView.swift */,
-				00000000000000001A000084 /* OnboardingView.swift */,
 				00000000000000001A000086 /* PromptCoachView.swift */,
 				1A000062000000000000001A /* Components */,
 				8768192E3A4D80EFE6226B0D /* TradeJournalView.swift */,
@@ -449,9 +422,7 @@
 				1A000015000000000000001A /* MarketPhase.swift in Sources */,
 				1A000017000000000000001A /* OptionTypes.swift in Sources */,
 				1A000019000000000000001A /* Quote.swift in Sources */,
-				1A00001B000000000000001A /* SchwabModels.swift in Sources */,
 				1A00001D000000000000001A /* Signal.swift in Sources */,
-				1A00001F000000000000001A /* SignalEntry.swift in Sources */,
 				1A000021000000000000001A /* Strategy.swift in Sources */,
 				1A000023000000000000001A /* StrategyParams.swift in Sources */,
 				1A000025000000000000001A /* Trade.swift in Sources */,
@@ -465,10 +436,7 @@
 				1A00002F000000000000001A /* ExitSignalService.swift in Sources */,
 				1A000031000000000000001A /* MarketDataService.swift in Sources */,
 				1A000033000000000000001A /* MarketPulse.swift in Sources */,
-				1A000035000000000000001A /* NotificationService.swift in Sources */,
-				1A000037000000000000001A /* OptionsCalculator.swift in Sources */,
 				1A000200000000000000001A /* OptionSelector.swift in Sources */,
-				1A000039000000000000001A /* OrderService.swift in Sources */,
 				1A00003B000000000000001A /* SchwabService.swift in Sources */,
 				1A0A07000000000000000001 /* SchwabOAuthSessionCoordinator.swift in Sources */,
 				1A00003D000000000000001A /* SignalMonitor.swift in Sources */,
@@ -477,7 +445,6 @@
 				1A000043000000000000001A /* TimeManager.swift in Sources */,
 				1A000045000000000000001A /* VWAPCalculator.swift in Sources */,
 				1A000047000000000000001A /* ActiveTradesView.swift in Sources */,
-				1A000049000000000000001A /* AlertView.swift in Sources */,
 				1A00004B000000000000001A /* MainView.swift in Sources */,
 				1A00004D000000000000001A /* SettingsView.swift in Sources */,
 				1A00004F000000000000001A /* TradingDashboard.swift in Sources */,
@@ -487,10 +454,7 @@
 				00000000000000001A000075 /* EventDay.swift in Sources */,
 				00000000000000001A000077 /* PromptSystem.swift in Sources */,
 				00000000000000001A000079 /* TechnicalIndicators.swift in Sources */,
-				00000000000000001A00007D /* ArcadeEnergyService.swift in Sources */,
-				00000000000000001A00007F /* DisclaimerView.swift in Sources */,
 				00000000000000001A000081 /* ManualDataEntryView.swift in Sources */,
-				00000000000000001A000083 /* OnboardingView.swift in Sources */,
 				00000000000000001A000085 /* PromptCoachView.swift in Sources */,
 				00000000000000001A00008D /* SharedSignalRowView.swift in Sources */,
 				00000000000000001A000093 /* DesignSystem.swift in Sources */,

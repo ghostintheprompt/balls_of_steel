@@ -1842,13 +1842,8 @@ private struct LeftRailView: View {
         .onReceive(clockTimer) { now = $0 }
     }
 
-    // Was hardcoded to `Text("0 / 1R")` + `DeskMeterBar(value: 0, ...)` --
-    // always zero, regardless of what actually traded that day, and "1R"
-    // didn't even match DailyRiskManager's real units (a trade count and a
-    // dollar drawdown, not an R-multiple). DailyRiskManager itself was
-    // already real (persisted, updated for real by TradeJournal on every
-    // close, already gating OrderService) -- this rail widget just never
-    // asked it for anything. Wired up for real 2026-09-09.
+    // DailyRiskManager is persisted and updated by TradeJournal on every
+    // close -- wired into this rail widget 2026-09-09.
     @ViewBuilder
     private var riskBudgetSection: some View {
         if riskManager.isTradingLocked {
@@ -2018,13 +2013,26 @@ private struct LeftRailView: View {
                     .font(DesignSystem.Typography.captionFont)
                     .foregroundColor(sessionCloseColor)
             }
+
+            if AppConfig.ExtendedHours.isWatchEnabled {
+                HStack {
+                    Text("24x5 REGIME")
+                        .font(DesignSystem.Typography.labelFont)
+                        .tracking(1.2)
+                        .foregroundColor(DesignSystem.muted)
+                    Spacer()
+                    Text(StrategySpec.sessionRegime(at: now).shortLabel)
+                        .font(DesignSystem.Typography.captionFont)
+                        .foregroundColor(DesignSystem.vwap)
+                }
+            }
         }
         .padding(.top, 7)
     }
 
     private var sessionCloseCountdown: String {
-        let cal = Calendar(identifier: .gregorian)
-        var components = cal.dateComponents(in: TimeZone(identifier: "America/New_York")!, from: now)
+        let cal = StrategySpec.easternCalendar
+        var components = cal.dateComponents(in: StrategySpec.easternTimeZone, from: now)
         components.hour = 16
         components.minute = 15
         components.second = 0
@@ -2038,8 +2046,8 @@ private struct LeftRailView: View {
     }
 
     private var sessionCloseColor: Color {
-        let cal = Calendar(identifier: .gregorian)
-        var components = cal.dateComponents(in: TimeZone(identifier: "America/New_York")!, from: now)
+        let cal = StrategySpec.easternCalendar
+        var components = cal.dateComponents(in: StrategySpec.easternTimeZone, from: now)
         components.hour = 16
         components.minute = 15
         components.second = 0
@@ -2385,6 +2393,7 @@ private struct RightRailView: View {
     @ObservedObject private var liveTape = LiveTapeService.shared
     @State private var suggestion: ContractSuggestion?
     @State private var suggestionError: String?
+    @State private var suggestionSessionNote: String?
     @State private var isFetchingSuggestion = false
     @State private var now = Date()
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -2460,6 +2469,7 @@ private struct RightRailView: View {
             } else {
                 suggestion = nil
                 suggestionError = nil
+                suggestionSessionNote = nil
             }
         }
         .task(id: state.ready) {
@@ -2514,6 +2524,13 @@ private struct RightRailView: View {
                 contractRow("DELTA", String(format: "%.2f", suggestion.contract.delta))
                 contractRow("ASK", "$\(String(format: "%.2f", suggestion.contract.ask)) × \(suggestion.contractCount)")
                 contractRow("COST", "$\(String(format: "%.0f", suggestion.estimatedCost))", accent: DesignSystem.amber)
+                if let suggestionSessionNote {
+                    Text(suggestionSessionNote)
+                        .font(DesignSystem.Typography.labelFont)
+                        .tracking(0.6)
+                        .foregroundColor(DesignSystem.vwap)
+                        .padding(.top, 2)
+                }
                 if let windowSizeCapNote {
                     Text(windowSizeCapNote)
                         .font(DesignSystem.Typography.labelFont)
@@ -2558,6 +2575,17 @@ private struct RightRailView: View {
         isFetchingSuggestion = true
         suggestion = nil
         suggestionError = nil
+        suggestionSessionNote = nil
+
+        let availability = OptionSelector.chainAvailability(symbol: "VXX")
+        if case .closedFrozenChain(let reason) = availability {
+            suggestionError = reason
+            isFetchingSuggestion = false
+            return
+        }
+        if case .liveExtendedGTH(let note) = availability {
+            suggestionSessionNote = note
+        }
 
         Task {
             do {
@@ -2570,7 +2598,12 @@ private struct RightRailView: View {
                     isFetchingSuggestion = false
                     return
                 }
-                if let result = OptionSelector.suggest(side: .put, chain: chain, budget: budget) {
+                if let result = OptionSelector.suggest(
+                    side: .put,
+                    chain: chain,
+                    budget: budget,
+                    isExtendedGTH: availability.isExtendedGTH
+                ) {
                     suggestion = result
                 } else if windowMultiplier < 1.0 {
                     let pct = Int(windowMultiplier * 100)
@@ -4388,6 +4421,7 @@ private struct PhoneGateDetailSheet: View {
                 Tier(label: "INSTITUTIONAL", range: "3:45-4:10 · 100% size",  color: DesignSystem.long,  active: window == .institutional),
                 Tier(label: "LUNCH",         range: "12:20-12:40 · 50% size", color: DesignSystem.amber, active: window == .lunch),
                 Tier(label: "OFF-ANCHOR",    range: "other open hours · 35% size", color: DesignSystem.amber, active: window == .open || window == .afternoonFlex || window == .close),
+                Tier(label: "24x5 / GTH",    range: "7:30-9:25 & 8:15p-7:30a · 25% size", color: DesignSystem.vwap, active: window == .morningGTH || window == .overnightGTH),
                 Tier(label: "CLOSED",        range: "pre/after hours · no alert", color: DesignSystem.short, active: window == .preMarket || window == .afterHours)
             ]
         case .ratio:

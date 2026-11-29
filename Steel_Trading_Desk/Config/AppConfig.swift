@@ -503,6 +503,15 @@ struct AppConfig {
         static let nextTradingTestDate = "Field Test"
     }
 
+    struct ExtendedHours {
+        static let watchEnabledKey = "liveTape.extendedHoursEnabled"
+
+        static var isWatchEnabled: Bool {
+            get { UserDefaults.standard.bool(forKey: watchEnabledKey) }
+            set { UserDefaults.standard.set(newValue, forKey: watchEnabledKey) }
+        }
+    }
+
     struct CloseManagement {
         static let generalWarningKey = "closeManagement.generalWarning"
         static let generalHardExitKey = "closeManagement.generalHardExit"
@@ -566,7 +575,7 @@ struct AppConfig {
                 return nil
             }
 
-            let calendar = Calendar.current
+            let calendar = StrategySpec.easternCalendar
             var components = calendar.dateComponents(in: easternTimeZone, from: Date())
             components.hour = hour
             components.minute = minute

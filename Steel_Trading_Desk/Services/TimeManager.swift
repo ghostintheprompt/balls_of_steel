@@ -55,14 +55,26 @@ class TimeManager: ObservableObject {
     /// `LiveTapeService.currentTimeWindow()`) correctly said Institutional.
     /// Now shares the same StrategySpec boundaries as `currentTradingWindowStatus()`
     /// below, instead of a second, independently-drifting definition.
-    func calculateCurrentPhase() -> MarketPhase {
-        let eastern = TimeZone(identifier: "America/New_York")!
-        let comps = Calendar.current.dateComponents(in: eastern, from: Date())
+    func calculateCurrentPhase(at date: Date = Date()) -> MarketPhase {
+        let comps = StrategySpec.easternCalendar.dateComponents(in: StrategySpec.easternTimeZone, from: date)
         guard let h = comps.hour, let m = comps.minute else { return .regular }
         let t = h * 60 + m
+        let regime = StrategySpec.sessionRegime(at: date)
 
-        if t < StrategySpec.preMarketCutoffMinutes { return .preMarket }
-        if t >= StrategySpec.afterHoursMinutes { return .afterHours }
+        if t < StrategySpec.preMarketCutoffMinutes {
+            if AppConfig.ExtendedHours.isWatchEnabled {
+                if regime == .earlyMorningGTH { return .earlyGTH }
+                if regime == .overnightEXTOAndIndexGTH { return .overnightGTH }
+            }
+            return .preMarket
+        }
+        if t >= StrategySpec.afterHoursMinutes {
+            if AppConfig.ExtendedHours.isWatchEnabled,
+               regime == .overnightEXTOAndIndexGTH || regime == .curbSession {
+                return .overnightGTH
+            }
+            return .afterHours
+        }
         if t < 10 * 60 { return .opening }                                  // 9:30-10:00
         if t >= 11 * 60 + 30 && t < 13 * 60 + 30 { return .midday }         // 11:30-1:30
         if t >= StrategySpec.powerHourWindow.startMinutes && t < StrategySpec.powerHourWindow.endMinutes {
@@ -76,8 +88,7 @@ class TimeManager: ObservableObject {
 
     // Missing method for MarketData validation
     func isMarketHours() -> Bool {
-        let phase = calculateCurrentPhase()
-        return ![.preMarket, .afterHours].contains(phase)
+        calculateCurrentPhase().isMarketOpen
     }
     
     func startWindowMonitor() {

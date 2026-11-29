@@ -7,7 +7,7 @@ import AppKit
 struct DesignSystem {
     // MARK: - Boiler-Room Palette
     //
-    // CRT phosphor amber on near-black ground. Hex source: CLAUDE_CODE_DIRECTIONS.md.
+    // CRT phosphor amber on near-black ground.
     // Legacy token names below are aliases preserved for Phase 1 — call sites are
     // collapsed to the canonical names in later phases.
 

@@ -55,18 +55,36 @@ extension DeskState {
         openPositions: Int,
         openPositionTimestamps: [Date] = []
     ) -> DeskState {
-        let eastern = TimeZone(identifier: "America/New_York")!
-        let comps = Calendar.current.dateComponents(in: eastern, from: Date())
+        let comps = StrategySpec.easternCalendar.dateComponents(in: StrategySpec.easternTimeZone, from: Date())
         guard let h = comps.hour, let m = comps.minute else { return .betweenWindows }
         let t = h * 60 + m
-
-        if t < StrategySpec.preMarketCutoffMinutes { return .preMarket }
-        if t >= StrategySpec.afterHoursMinutes { return .afterHours }
+        let regime = StrategySpec.sessionRegime(at: Date())
 
         let hardExit = StrategySpec.hardExitMinutes(forOpenedAt: openPositionTimestamps)
         let closeWarning = hardExit - 5   // 5-minute warning regardless of cutoff
-        if t >= hardExit { return .hardExit }
-        if t >= closeWarning { return .closeWarning }
+
+        if t >= closeWarning && t < hardExit { return .closeWarning }
+        // If an RTH position is still open right past 16:15 ET, surface the
+        // session-close takeover for 15 minutes rather than immediately hiding
+        // behind generic after-hours copy.
+        if openPositions > 0 && t >= hardExit && t < hardExit + 15 {
+            return .hardExit
+        }
+
+        if t < StrategySpec.preMarketCutoffMinutes {
+            if AppConfig.ExtendedHours.isWatchEnabled,
+               regime == .earlyMorningGTH || regime == .overnightEXTOAndIndexGTH {
+                return openPositions > 0 ? .openPosition(activeCount: openPositions) : .betweenWindows
+            }
+            return .preMarket
+        }
+        if t >= StrategySpec.afterHoursMinutes {
+            if AppConfig.ExtendedHours.isWatchEnabled,
+               regime == .curbSession || regime == .overnightEXTOAndIndexGTH || regime == .eveningEXTOOnly {
+                return openPositions > 0 ? .openPosition(activeCount: openPositions) : .betweenWindows
+            }
+            return .afterHours
+        }
 
         if openPositions > 0 { return .openPosition(activeCount: openPositions) }
         if let window = timeManager.activeWindow { return .windowOpen(window) }

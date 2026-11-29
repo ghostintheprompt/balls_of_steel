@@ -13,6 +13,7 @@ private let schwabOAuthLogger = Logger(subsystem: "app.mdrn.steel", category: "S
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("isBackgroundMonitoringEnabled") private var isBackgroundMonitoringEnabled = false
+    @AppStorage(AppConfig.ExtendedHours.watchEnabledKey) private var isExtendedHoursWatchEnabled = false
     @AppStorage("alertVolume") private var alertVolume: Double = 0.7 // Default 70%
     @AppStorage(AppConfig.CloseManagement.generalWarningKey) private var generalWarningTime = AppConfig.CloseManagement.defaultGeneralWarning
     @AppStorage(AppConfig.CloseManagement.generalHardExitKey) private var generalHardExitTime = AppConfig.CloseManagement.defaultGeneralHardExit
@@ -595,6 +596,29 @@ struct SettingsView: View {
                 compactTimeRow("Session close", binding: timeBinding(for: $generalHardExitTime, defaultValue: AppConfig.CloseManagement.defaultGeneralHardExit))
                 compactTimeRow("Inst. warn", binding: timeBinding(for: $institutionalWarningTime, defaultValue: AppConfig.CloseManagement.defaultInstitutionalWarning))
                 compactTimeRow("Inst. close", binding: timeBinding(for: $institutionalHardExitTime, defaultValue: AppConfig.CloseManagement.defaultInstitutionalHardExit))
+
+                Divider().background(DesignSystem.hairline)
+
+                Toggle("24x5 Extended Watch (EXTO + GTH)", isOn: $isExtendedHoursWatchEnabled)
+                    .font(DesignSystem.Typography.settingsValueFont)
+                    .foregroundColor(DesignSystem.primaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: isExtendedHoursWatchEnabled) { _, _ in
+                        if liveTape.isEnabled {
+                            Task { await liveTape.tickNow() }
+                        }
+                    }
+
+                SystemsReadoutRow(
+                    label: "Regime",
+                    value: StrategySpec.sessionRegime(at: Date()).shortLabel,
+                    accent: isExtendedHoursWatchEnabled ? DesignSystem.amber : DesignSystem.mutedText
+                )
+
+                Text(StrategySpec.sessionRegime(at: Date()).detailNote)
+                    .font(DesignSystem.Typography.settingsValueFont)
+                    .foregroundColor(DesignSystem.mutedText)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Divider().background(DesignSystem.hairline)
 

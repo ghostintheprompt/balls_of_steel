@@ -70,13 +70,13 @@ extension Date {
         isInWindow("08:15", "08:45")
     }
 
-    // VXX-specific trading windows from ThinkOrSwim setup
+    // VXX-specific trading windows from ThinkOrSwim setup (synced to StrategySpec)
     var isVXXMorningWindow: Bool {
-        isInWindow("09:50", "10:00")  // 5-10 minute window starting at 9:50 AM
+        isInWindow("09:50", "10:15")
     }
 
     var isVXXLunchWindow: Bool {
-        isInWindow("12:20", "12:35")  // 15 minute window starting at 12:20 PM
+        isInWindow("12:20", "12:40")
     }
 
     var isAfternoonFlexWindow: Bool {
@@ -124,10 +124,9 @@ extension Date {
         }
     }
     
-    // Additional helper methods for better market timing
+    // Additional helper methods for better market timing (evaluated in ET, never local tz)
     var isMarketDay: Bool {
-        let calendar = Calendar.current
-        let weekday = calendar.component(.weekday, from: self)
+        let weekday = StrategySpec.easternCalendar.component(.weekday, from: self)
         // Monday = 2, Friday = 6 in Calendar.weekday
         return weekday >= 2 && weekday <= 6
     }

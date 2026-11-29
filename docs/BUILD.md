@@ -4,7 +4,7 @@
 
 - macOS 14.0+ (Sonoma or later)
 - Xcode 15.0+ (Xcode 16 recommended)
-- Apple Developer account (free is fine for local installs; paid required for TestFlight / App Store)
+- Apple Developer account (free personal team is fine for local Mac/device installs)
 
 ## Clone
 
@@ -91,18 +91,6 @@ xcrun devicectl device process launch \
 Tradeoff: Release builds skip `EnvSeeder` (it's `#if DEBUG`-gated), so Schwab developer credentials must be entered through Settings -> Schwab Developer Access. After that, they persist in the device Keychain.
 
 Signing note: do not force `CODE_SIGN_IDENTITY` for real-device Release builds. Let Xcode pair the installed signing identity with the MDRN wildcard development profile automatically; forcing `Apple Development` can select the wrong identity/profile path and make signing flaky.
-
-## Release archive (App Store / TestFlight)
-
-1. **Verify `.env` is not in the Xcode resource phase.** It should not appear under Copy Bundle Resources. Do not ship a real key in the IPA.
-2. Open the project in Xcode.
-3. **Set version + build number** in the project's General tab.
-4. **Set destination** to `Any iOS Device (arm64)` for iOS, or `Any Mac` for macOS.
-5. **Product > Archive.**
-6. **Validate** in the Organizer (catches most App Store Connect issues early).
-7. **Distribute** to App Store Connect.
-
-The full submission checklist lives in `docs/LAUNCH_GUIDE.md`. App Store metadata (description, keywords, review notes, privacy manifest) is in `docs/APP_STORE_CONNECT_COPY.md` — the canonical paste sheet.
 
 ## Troubleshooting
 

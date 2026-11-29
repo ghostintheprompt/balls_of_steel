@@ -55,6 +55,7 @@ enum AuditCategory: String, CaseIterable {
     case ratio          = "RATIO"
     case volume         = "VOLUME"
     case windows        = "WINDOWS"
+    case session24x5    = "24x5 & TZ"
     case exits          = "EXITS"
     case patterns       = "PATTERNS"
     case sizing         = "SIZING"
@@ -72,6 +73,7 @@ struct StrategyAuditor {
         out.append(contentsOf: ratioChecks())
         out.append(contentsOf: volumeChecks())
         out.append(contentsOf: windowChecks())
+        out.append(contentsOf: session24x5Checks())
         out.append(contentsOf: exitChecks())
         out.append(contentsOf: patternChecks())
         out.append(contentsOf: sizingChecks())
@@ -144,14 +146,22 @@ struct StrategyAuditor {
 
         if let snapshot = live.lastSnapshot {
             let candles = snapshot.vxxCandles
-            let cal = Calendar(identifier: .gregorian)
-            let lastCandleIsToday = candles.last.map { cal.isDateInToday($0.timestamp) } ?? false
+            let cal = StrategySpec.easternCalendar
+            let now = Date()
+            let lastCandleFreshForSession: Bool = {
+                guard let last = candles.last else { return false }
+                if cal.isDate(last.timestamp, inSameDayAs: now) { return true }
+                if AppConfig.ExtendedHours.isWatchEnabled {
+                    return now.timeIntervalSince(last.timestamp) <= 18 * 3600
+                }
+                return false
+            }()
             r.append(AuditResult(
                 category: .liveProof,
-                title: "Today's candle is actually today",
+                title: "Latest candle belongs to active ET session",
                 expected: "true",
-                actual: "\(lastCandleIsToday) (\(candles.count) candles)",
-                status: candles.isEmpty ? .warning : (lastCandleIsToday ? .pass : .fail),
+                actual: "\(lastCandleFreshForSession) (\(candles.count) candles)",
+                status: candles.isEmpty ? .warning : (lastCandleFreshForSession ? .pass : .fail),
                 docSource: "the exact 2026-09-08 bug: Schwab returned last Friday's session"
             ))
 
@@ -343,10 +353,10 @@ struct StrategyAuditor {
             (.institutional, true, "Institutional")
         ]
         for (window, expected, label) in entryWindowCases {
-            let actual = window.isVXXEntryWindow
+            let actual = window.isEntryWindow(extendedWatchEnabled: false)
             r.append(AuditResult(
                 category: .windows,
-                title: "\(label) is alertable when market is open",
+                title: "\(label) is alertable in standard RTH mode",
                 expected: expected ? "yes" : "no",
                 actual: actual ? "yes" : "no",
                 status: actual == expected ? .pass : .fail,
@@ -367,6 +377,113 @@ struct StrategyAuditor {
                 docSource: "Michael's call 2026-09-08, see fail-01 case study"
             ))
         }
+
+        return r
+    }
+
+    // MARK: - 24x5 Extended Regimes & Paris Timezone Invariance
+
+    private static func session24x5Checks() -> [AuditResult] {
+        var r: [AuditResult] = []
+        let cal = StrategySpec.easternCalendar
+
+        func etDate(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            var c = DateComponents()
+            c.year = year
+            c.month = month
+            c.day = day
+            c.hour = hour
+            c.minute = minute
+            c.second = 0
+            c.timeZone = StrategySpec.easternTimeZone
+            return cal.date(from: c)!
+        }
+
+        // 2026-12-13 = Sunday, 2026-12-15 = Tuesday, 2026-12-18 = Friday, 2026-12-19 = Saturday
+        let sunBeforeOpen = etDate(2026, 12, 13, 19, 55)
+        let sunOvernight  = etDate(2026, 12, 13, 20, 30)
+        let tueOvernight  = etDate(2026, 12, 15, 2, 30)
+        let tueEarlyGTH   = etDate(2026, 12, 15, 8, 15)
+        let tueRTH        = etDate(2026, 12, 15, 10, 0)
+        let tueCurb       = etDate(2026, 12, 15, 16, 30)
+        let friAfterClose = etDate(2026, 12, 18, 20, 10)
+
+        let regimeCases: [(Date, StrategySpec.OptionsSessionRegime, String)] = [
+            (sunBeforeOpen, .weekendClosed,             "Sun 19:55 ET -> Weekend Closed"),
+            (sunOvernight,  .overnightEXTOAndIndexGTH,  "Sun 20:30 ET -> EXTO + Index GTH"),
+            (tueOvernight,  .overnightEXTOAndIndexGTH,  "Tue 02:30 ET -> EXTO + Index GTH"),
+            (tueEarlyGTH,   .earlyMorningGTH,           "Tue 08:15 ET -> Early Morning GTH"),
+            (tueRTH,        .regularHours,              "Tue 10:00 ET -> Regular Hours"),
+            (tueCurb,       .curbSession,               "Tue 16:30 ET -> Curb Session"),
+            (friAfterClose, .weekendClosed,             "Fri 20:10 ET -> Weekend Closed")
+        ]
+        for (dt, expected, label) in regimeCases {
+            let actual = StrategySpec.sessionRegime(at: dt)
+            r.append(AuditResult(
+                category: .session24x5,
+                title: label,
+                expected: expected.shortLabel,
+                actual: actual.shortLabel,
+                status: actual == expected ? .pass : .fail,
+                docSource: "StrategySpec.sessionRegime (Cboe GTH + Schwab EXTO)"
+            ))
+        }
+
+        // Instrument split: VXX options CLOSED at Tue 02:30 ET while VIX GTH options are LIVE.
+        let vxxOvernightLive = StrategySpec.areOptionsLive(forSymbol: "VXX", at: tueOvernight)
+        let vixOvernightLive = StrategySpec.areOptionsLive(forSymbol: "$VIX", at: tueOvernight)
+        let vxxEarlyGTHLive  = StrategySpec.areOptionsLive(forSymbol: "VXX", at: tueEarlyGTH)
+        r.append(AuditResult(
+            category: .session24x5,
+            title: "Overnight 02:30 ET blocks frozen VXX option chain",
+            expected: "closed",
+            actual: vxxOvernightLive ? "live" : "closed",
+            status: !vxxOvernightLive && !OptionSelector.chainAvailability(symbol: "VXX", now: tueOvernight).isLive ? .pass : .fail,
+            docSource: "OptionSelector.chainAvailability / frozen 16:15 chain guard"
+        ))
+        r.append(AuditResult(
+            category: .session24x5,
+            title: "Overnight 02:30 ET recognizes Cboe VIX/SPX GTH live",
+            expected: "live",
+            actual: vixOvernightLive ? "live" : "closed",
+            status: vixOvernightLive ? .pass : .fail,
+            docSource: "Cboe Global Trading Hours (20:15-09:25 ET)"
+        ))
+        r.append(AuditResult(
+            category: .session24x5,
+            title: "Early Morning GTH 08:15 ET enables VXX/SPY extended options",
+            expected: "live (GTH)",
+            actual: vxxEarlyGTHLive ? "live (GTH)" : "closed",
+            status: vxxEarlyGTHLive && OptionSelector.chainAvailability(symbol: "VXX", now: tueEarlyGTH).isExtendedGTH ? .pass : .fail,
+            docSource: "Cboe / Schwab Early Morning GTH (07:30-09:25 ET)"
+        ))
+
+        // Paris / CET timezone invariance: Tue 2026-12-15 21:30 ET is Wed 03:30 CET in Paris.
+        // Expiration Fri 2026-12-18 (00:00 ET parsed from "2026-12-18") MUST equal 3 DTE, not 2!
+        let tueLateEveningET = etDate(2026, 12, 15, 21, 30)
+        let friExpET         = etDate(2026, 12, 18, 0, 0)
+        let dteFromLateET    = OptionSelector.daysUntil(friExpET, now: tueLateEveningET)
+        r.append(AuditResult(
+            category: .session24x5,
+            title: "DTE math invariant at 21:30 ET (03:30 CET Paris rollover)",
+            expected: "3 days",
+            actual: "\(dteFromLateET) days",
+            status: dteFromLateET == 3 ? .pass : .fail,
+            docSource: "OptionSelector.daysUntil / StrategySpec.easternCalendar"
+        ))
+
+        // Session-anchored VWAP: RTH open must exclude pre-09:30 warmup bars.
+        let preBar = Candle(open: 50, high: 50, low: 50, close: 50, volume: 100_000, timestamp: etDate(2026, 12, 15, 8, 30))
+        let rthBar = Candle(open: 40, high: 40, low: 40, close: 40, volume: 10_000, timestamp: etDate(2026, 12, 15, 9, 45))
+        let rthVwap = SchwabService.computeSessionVWAP(candles: [preBar, rthBar], at: tueRTH)
+        r.append(AuditResult(
+            category: .session24x5,
+            title: "RTH VWAP excludes pre-09:30 extended warmup candles",
+            expected: "40.00",
+            actual: String(format: "%.2f", rthVwap),
+            status: abs(rthVwap - 40.0) < 0.001 ? .pass : .fail,
+            docSource: "SchwabService.computeSessionVWAP"
+        ))
 
         return r
     }
@@ -578,9 +695,9 @@ struct StrategyAuditor {
             ))
         }
 
-        // DTE bounds — boundary inclusion.
+        // DTE bounds — boundary inclusion (pinned to easternCalendar).
         let now = Date()
-        let cal = Calendar(identifier: .gregorian)
+        let cal = StrategySpec.easternCalendar
         let dteCases: [(Int, Bool, String)] = [
             (0, false, "0 DTE (below band)"),
             (2, false, "2 DTE (below band)"),
@@ -669,6 +786,19 @@ struct StrategyAuditor {
             docSource: "OptionSelector.swift / closest match within band"
         ))
 
+        // GTH spread gate — $0.08 on $1.00 mid (8%) rejected in RTH (5% cap), accepted in GTH (10% cap).
+        let gthModerate = syntheticContract(strike: 100, ask: 1.04, bid: 0.96, expiration: now)
+        let gthRTHReject = !OptionSelector.passesSpreadGate(gthModerate, isExtendedGTH: false)
+        let gthExtAccept = OptionSelector.passesSpreadGate(gthModerate, isExtendedGTH: true)
+        r.append(AuditResult(
+            category: .optionSelector,
+            title: "GTH spread gate: 8% rejected in RTH, accepted in GTH",
+            expected: "RTH reject / GTH accept",
+            actual: "\(gthRTHReject ? "RTH reject" : "RTH accept") / \(gthExtAccept ? "GTH accept" : "GTH reject")",
+            status: (gthRTHReject && gthExtAccept) ? .pass : .fail,
+            docSource: "OptionSelector.passesSpreadGate(isExtendedGTH:)"
+        ))
+
         return r
     }
 
@@ -718,7 +848,7 @@ struct StrategyAuditor {
         dte: Int,
         now: Date
     ) -> OptionsChain {
-        let cal = Calendar(identifier: .gregorian)
+        let cal = StrategySpec.easternCalendar
         let expiration = cal.date(byAdding: .day, value: dte, to: now) ?? now
         let contracts = deltas.enumerated().map { idx, delta in
             syntheticContract(
