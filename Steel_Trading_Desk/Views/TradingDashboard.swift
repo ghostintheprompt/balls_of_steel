@@ -145,7 +145,7 @@ struct TradingDashboard: View {
 
             if signalMonitor.activeSignals.isEmpty {
                 InfoCard {
-                    Text("Nothing clean yet. Good. Manufactured entries are how people donate.")
+                    Text("No active signals.")
                         .font(DesignSystem.Typography.bodyFont)
                         .foregroundColor(DesignSystem.mutedText)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -170,7 +170,7 @@ struct TradingDashboard: View {
 
             if signalMonitor.activeTrades.isEmpty {
                 InfoCard {
-                    Text("No live risk. Keep it that way until the tape deserves it.")
+                    Text("No open risk.")
                         .font(DesignSystem.Typography.bodyFont)
                         .foregroundColor(DesignSystem.mutedText)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -889,87 +889,72 @@ private struct VXXStrategyState {
     }
 
     var volumeDetail: String {
-        guard let entry else { return "Start here. Enter current VXX tape." }
+        guard let entry else { return "No tape" }
         let req = Int(entry.timeWindow.requiredVolumePercent)
-        if !volumePass {
-            return "Volume \(Int(entry.volumePercent))%. Need >\(req)% before this setup is live."
-        }
-        return "Volume \(Int(entry.volumePercent))% clears the \(req)% requirement."
+        return volumePass
+            ? "\(Int(entry.volumePercent))% · ≥\(req)%"
+            : "\(Int(entry.volumePercent))% · need ≥\(req)%"
     }
 
     var windowDetail: String {
-        guard let entry else { return "Need a valid VXX entry window." }
+        guard let entry else { return "No tape" }
         if !windowPass {
-            return "\(entry.timeWindow.displayName) is outside this setup. No alert."
+            return "\(entry.timeWindow.shortName) · closed"
         }
-        let reliabilityNote = entry.timeWindow.reliability.map { " (\($0) reliability)" } ?? ""
+        let rel = entry.timeWindow.reliability.map { " · \($0)" } ?? ""
         if entry.timeWindow.isAnchorWindow {
-            return "\(entry.timeWindow.displayName) is a valid VXX entry window\(reliabilityNote). Full size eligible."
+            return "\(entry.timeWindow.shortName) · 100% size\(rel)"
         }
         let pct = Int(entry.timeWindow.positionSizeMultiplier * 100)
-        return "\(entry.timeWindow.displayName) is a valid VXX entry window\(reliabilityNote), but not an anchor window — capped at \(pct)% size."
+        return "\(entry.timeWindow.shortName) · \(pct)% cap\(rel)"
     }
 
-    // Sequential gating still short-circuits by design (the doc's own "check
-    // in priority order, don't care about #4/#5 once an earlier gate fails"
-    // workflow) -- but "Locked" used to hide numbers the app had already
-    // computed (proven by the RAW READ panel showing them regardless). Now
-    // every detail line always shows the real, live value, with a "moot"
-    // qualifier when an earlier gate hasn't cleared rather than pretending
-    // the value is unknown.
     var ratioDetail: String {
-        guard let entry else { return "Locked until tape is entered." }
-        if entry.instrument != .vxx { return "This desk is for VXX. Switch the tape to VXX." }
+        guard let entry else { return "—" }
+        if entry.instrument != .vxx { return "Switch to VXX" }
         let passes = entry.ratio >= StrategySpec.minimumRatioForEntry
-        let readout = passes
-            ? "Ratio \(String(format: "%.2f", entry.ratio)) passes. \(entry.ratioTier)."
-            : "Ratio \(String(format: "%.2f", entry.ratio)) fails. Need >\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))."
-        if !baseConditionsPass {
-            return "\(readout) Doesn't matter yet — volume and window aren't there."
+        if !passes {
+            return "\(String(format: "%.2f", entry.ratio)) · need ≥\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))"
         }
-        if passes, vixLeadingVxx, let snap = liveSnapshot {
-            // Soft warning — gate still passes per doc, but the direction
-            // is worth knowing before sizing up.
-            return "Ratio \(String(format: "%.2f", entry.ratio)) passes (\(entry.ratioTier)). HEADS UP: VIX is leading VXX (\(String(format: "%+.2f", snap.divergencePoints))pp). Wait for a cleaner read or size down."
+        if vixLeadingVxx, let snap = liveSnapshot {
+            return "\(String(format: "%.2f", entry.ratio)) · \(entry.ratioTier) · VIX \(String(format: "%+.1f", snap.divergencePoints))pp"
         }
-        return readout
+        return "\(String(format: "%.2f", entry.ratio)) · \(entry.ratioTier)"
     }
 
     var levelDetail: String {
-        guard let entry else { return "Locked until tape is entered." }
+        guard let entry else { return "—" }
         let vwapReadout = entry.vwapValue > 0
-            ? "VWAP $\(String(format: "%.2f", entry.vwapValue)) (\(entry.vwapPosition.displayName))"
-            : "VWAP read: \(entry.vwapPosition.displayName)"
-        let readout = entry.keyLevelConfirmed
-            ? "Key level confirmed. \(vwapReadout)."
-            : "No key level. \(vwapReadout). Need VWAP, 50 SMA, round number, prior high, or support break."
-        guard baseConditionsPass && ratioPass else {
-            return "\(readout) Doesn't matter yet — volume, window, and ratio aren't there."
-        }
-        return readout
+            ? "$\(String(format: "%.2f", entry.vwapValue)) \(entry.vwapPosition.shortName)"
+            : entry.vwapPosition.shortName
+        return entry.keyLevelConfirmed
+            ? "\(vwapReadout) · confirmed"
+            : "\(vwapReadout) · no level"
     }
 
     var patternDetail: String {
-        guard let entry else { return "Locked until tape is entered." }
-        let readout = entry.patternConfirmed
-            ? (entry.arrowSignal == .none ? "Rejection pattern confirmed." : "Pattern confirmed with \(entry.arrowSignal.displayName).")
-            : "No rejection pattern yet."
-        guard baseConditionsPass && ratioPass && levelPass else {
-            return "\(readout) Doesn't matter yet — volume, window, ratio, and level aren't there."
+        guard let entry else { return "—" }
+        if entry.patternConfirmed {
+            return entry.arrowSignal == .none
+                ? "Confirmed"
+                : "Confirmed · \(entry.arrowSignal.displayName)"
         }
-        return readout
+        return "Waiting"
     }
 
     var decisionDetail: String {
-        guard let entry else { return "No tape entered. Start with Tape." }
+        guard let entry else { return "Enter tape or enable Live." }
         if ready {
             if entry.timeWindow.isAnchorWindow {
-                return "All five conditions are live. Size by ratio: \(entry.ratioTier). Review, then execute manually on broker. 4:15 ET session close still rules."
+                return "\(entry.ratioTier) · 100% size · 16:15 close"
             }
             let pct = Int(entry.timeWindow.positionSizeMultiplier * 100)
-            return "All five conditions are live, but \(entry.timeWindow.displayName) isn't an anchor window — size by ratio (\(entry.ratioTier)) capped to \(pct)%. Review, then execute manually on broker. 4:15 ET session close still rules."
+            return "\(entry.ratioTier) · \(pct)% cap (\(entry.timeWindow.shortName)) · 16:15 close"
         }
-        return "One failed gate means skip or wait. Do not average your way into a trade."
+        if stalkingPattern {
+            return "4/5 live · awaiting rejection candle"
+        }
+        return "Stand by."
     }
 
     var commandTitle: String {
@@ -986,25 +971,25 @@ private struct VXXStrategyState {
 
     var commandDetail: String {
         guard entry != nil else {
-            return "Post the current VXX read before judging anything."
+            return "No tape loaded."
         }
-        if ready {
+        if ready || stalkingPattern {
             return decisionDetail
         }
         if !volumePass {
-            return volumeDetail
+            return "Gate 1 · Vol \(volumeDetail)"
         }
         if !windowPass {
-            return windowDetail
+            return "Gate 2 · \(windowDetail)"
         }
         if !ratioPass {
-            return ratioDetail
+            return "Gate 3 · Ratio \(ratioDetail)"
         }
         if !levelPass {
-            return levelDetail
+            return "Gate 4 · \(levelDetail)"
         }
         if !patternPass {
-            return patternDetail
+            return "Gate 5 · Pattern waiting"
         }
         return decisionDetail
     }
@@ -2365,12 +2350,12 @@ private struct SchwabChartLockedState: View {
             return lastOAuthError
         }
         if AppConfig.Schwab.hasOAuthTokens {
-            return "OAuth is connected. Waiting for the first verified Schwab candle batch."
+            return "Waiting for first candle tick"
         }
         if AppConfig.Schwab.hasDeveloperCredentials {
-            return "Open Settings and complete Schwab OAuth to unlock live candles."
+            return "Connect OAuth in Settings"
         }
-        return "Add Schwab app key and app secret in Settings to unlock live candles."
+        return "Add Schwab keys in Settings"
     }
 
     private var sourceText: String {
@@ -2536,7 +2521,7 @@ private struct RightRailView: View {
                 }
             } else if let suggestion {
                 if state.stalkingPattern {
-                    Text("STAGED · WAITING FOR GATE 5 REJECTION CANDLE")
+                    Text("STAGED · AWAITING GATE 5")
                         .font(DesignSystem.Typography.labelFont)
                         .tracking(0.8)
                         .foregroundColor(DesignSystem.amber)
@@ -2548,7 +2533,7 @@ private struct RightRailView: View {
                 contractRow("ASK", "$\(String(format: "%.2f", suggestion.contract.ask)) × \(suggestion.contractCount)")
                 contractRow("COST", "$\(String(format: "%.0f", suggestion.estimatedCost))", accent: DesignSystem.amber)
                 if suggestion.isDocFallback {
-                    Text("DOC BAND FALLBACK (1-10 DTE · |Δ| 0.40-0.65)")
+                    Text("FALLBACK · 1-10d · Δ 0.40-0.65")
                         .font(DesignSystem.Typography.labelFont)
                         .tracking(0.6)
                         .foregroundColor(DesignSystem.amber)
@@ -2673,9 +2658,9 @@ private struct RightRailView: View {
                     suggestion = result
                 } else if windowMultiplier < 1.0 {
                     let pct = Int(windowMultiplier * 100)
-                    suggestionError = "No contract fits the \(pct)% off-anchor-window budget ($\(String(format: "%.0f", budget))). Check the chain manually or wait for an anchor window."
+                    suggestionError = "No contract fits \(pct)% cap ($\(String(format: "%.0f", budget)))."
                 } else {
-                    suggestionError = "No contract in the delta/DTE band right now. Check the chain manually."
+                    suggestionError = "No contract in delta/DTE band."
                 }
             } catch {
                 suggestionError = error.localizedDescription
@@ -2737,7 +2722,7 @@ private struct RightRailView: View {
     private var windowSizeCapNote: String? {
         guard let entry = state.entry, !entry.timeWindow.isAnchorWindow else { return nil }
         let pct = Int(entry.timeWindow.positionSizeMultiplier * 100)
-        return "\(pct)% SIZE — \(entry.timeWindow.shortName), NOT AN ANCHOR WINDOW"
+        return "\(pct)% CAP · \(entry.timeWindow.shortName)"
     }
 
     private var netPnL: Double {
@@ -2854,24 +2839,22 @@ private struct RightRailView: View {
     // MARK: SECOND READ
     private var secondReadSection: some View {
         Button(action: onSecondRead) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("SECOND READ")
-                        .font(DesignSystem.Typography.labelFont)
-                        .tracking(1.6)
-                        .foregroundColor(DesignSystem.amber)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DesignSystem.muted)
-                }
-
-                Text("Paste prompt with current tape into the model of your choice. Use the read as a sanity check, not a green light.")
-                    .font(DesignSystem.Typography.captionFont)
-                    .foregroundColor(DesignSystem.text2)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("SECOND READ")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.6)
+                    .foregroundColor(DesignSystem.amber)
+                Spacer()
+                Text("PROMPT")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.0)
+                    .foregroundColor(DesignSystem.muted)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(DesignSystem.muted)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -2879,26 +2862,26 @@ private struct RightRailView: View {
     }
 
     // MARK: TRADE JOURNAL
+    @ObservedObject private var journal = TradeJournal.shared
+
     private var tradeJournalSection: some View {
         Button(action: onOpenJournal) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("TRADE JOURNAL")
-                        .font(DesignSystem.Typography.labelFont)
-                        .tracking(1.6)
-                        .foregroundColor(DesignSystem.amber)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(DesignSystem.muted)
-                }
-
-                Text("Every trade you take is logged automatically -- entry price, VWAP, ratio, VIX, and a screenshot of the desk at that moment.")
-                    .font(DesignSystem.Typography.captionFont)
-                    .foregroundColor(DesignSystem.text2)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Text("TRADE JOURNAL")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.6)
+                    .foregroundColor(DesignSystem.amber)
+                Spacer()
+                Text("\(journal.entries.count) LOGGED")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.0)
+                    .foregroundColor(journal.entries.isEmpty ? DesignSystem.muted : DesignSystem.text2)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(DesignSystem.muted)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }

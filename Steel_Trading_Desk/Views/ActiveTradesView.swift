@@ -16,7 +16,7 @@ struct ActiveTradesView: View {
 
                         if signalMonitor.activeTrades.isEmpty {
                             InfoCard {
-                                Text("No active trades. When the tape gives you something real, it will show up here.")
+                                Text("No open positions.")
                                     .font(DesignSystem.Typography.bodyFont)
                                     .foregroundColor(DesignSystem.mutedText)
                                     .frame(maxWidth: .infinity, alignment: .leading)

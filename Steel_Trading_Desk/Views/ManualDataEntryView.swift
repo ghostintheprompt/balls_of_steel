@@ -68,7 +68,6 @@ struct ManualDataEntryView: View {
                     } else {
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading, spacing: 16) {
-                                educationalHeader
                                 tapeOrderCard
                                 Spacer(minLength: 0)
                             }
@@ -116,7 +115,6 @@ struct ManualDataEntryView: View {
     @ViewBuilder
     private func verticalFeedStack(includesActions: Bool = true) -> some View {
         VStack(spacing: 24) {
-            educationalHeader
             tapeOrderCard
             dataEntryForm
             quickFillSection
@@ -215,7 +213,7 @@ struct ManualDataEntryView: View {
     }
 
     private var footerStatusText: some View {
-        Text(viewModel.isValidEntry ? "Ready to post this read to the desk." : "Fill the required fields with real numbers before posting.")
+        Text(viewModel.isValidEntry ? "Ready to post." : "Enter price, VIX, and volume.")
             .font(DesignSystem.Typography.captionFont)
             .foregroundColor(viewModel.isValidEntry ? DesignSystem.bullishColor : DesignSystem.warningColor)
             .lineLimit(2)
@@ -260,48 +258,6 @@ struct ManualDataEntryView: View {
         .keyboardShortcut(.defaultAction)
     }
     #endif
-
-    private var educationalHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: "slider.horizontal.3")
-                    .foregroundColor(DesignSystem.primaryColor)
-                Text("MANUAL FEED")
-                    .font(DesignSystem.Typography.labelFont)
-                    .tracking(1.2)
-                    .foregroundColor(DesignSystem.mutedText)
-            }
-
-            Text("Enter the read. Check the rules.")
-                .font(DesignSystem.Typography.titleFont)
-                .foregroundColor(DesignSystem.primaryText)
-
-            Text("Pull the numbers from ThinkOrSwim or Schwab. VXX/VIX, volume, VWAP, arrow, window. You execute on the trading platform. Steel only keeps the decision honest.")
-                .font(DesignSystem.Typography.bodyFont)
-                .foregroundColor(DesignSystem.mutedText)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 12) {
-                Text("YOU EXECUTE")
-                    .font(DesignSystem.Typography.labelFont)
-                    .tracking(0.8)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(DesignSystem.bullishColor.opacity(0.14))
-                    .clipShape(Capsule())
-                    .foregroundColor(DesignSystem.bullishColor)
-                Text("NO AUTO-TRADE")
-                    .font(DesignSystem.Typography.labelFont)
-                    .tracking(0.8)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(DesignSystem.bearishColor.opacity(0.14))
-                    .clipShape(Capsule())
-                    .foregroundColor(DesignSystem.bearishColor)
-            }
-        }
-        .deskPanel(glow: DesignSystem.primaryColor.opacity(0.12))
-    }
 
     private var tapeOrderCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1008,52 +964,49 @@ class ManualDataEntryViewModel: ObservableObject {
 
     var volumeGateDetail: String {
         guard let volumeValue = Double(volumePercent), volumeValue > 0 else {
-            return "Start here. Need real volume."
+            return "Enter volume %"
         }
         let req = Int(timeWindow.requiredVolumePercent)
-        if volumeValue < Double(req) {
-            return "Volume \(Int(volumeValue))%. Need >\(req)% before anything else."
-        }
-        return "Volume \(Int(volumeValue))% clears the \(req)% requirement."
+        return volumeValue < Double(req)
+            ? "\(Int(volumeValue))% · need ≥\(req)%"
+            : "\(Int(volumeValue))% · ≥\(req)%"
     }
 
     var windowGateDetail: String {
         timeWindow.isVXXEntryWindow
-            ? "\(timeWindow.displayName) is a valid VXX entry window."
-            : "\(timeWindow.displayName) is outside this setup. No alert."
+            ? "\(timeWindow.shortName) · active"
+            : "\(timeWindow.shortName) · closed"
     }
 
     var ratioGateDetail: String {
         guard volumeGateState == .pass && windowGateState == .pass else {
-            return "Locked until volume and window pass."
+            return "—"
         }
         guard instrument == .vxx else {
-            return "Switch instrument to VXX for this desk read."
+            return "Switch to VXX"
         }
         guard let ratio = calculatedRatio?.ratio else {
-            return "Enter VXX and VIX to calculate the ratio."
+            return "Enter VXX + VIX"
         }
         return ratio >= 1.45
-            ? "\(String(format: "%.2f", ratio)) passes. Size by tier."
-            : "\(String(format: "%.2f", ratio)) fails. Need >1.45."
+            ? "\(String(format: "%.2f", ratio)) · \(StrategySpec.tier(forRatio: ratio).label)"
+            : "\(String(format: "%.2f", ratio)) · need ≥1.45"
     }
 
     var levelGateDetail: String {
         guard ratioGateState == .pass else {
-            return "Locked until ratio passes."
+            return "—"
         }
         return keyLevelConfirmed
-            ? "Level confirmed. VWAP read: \(vwapPosition.displayName)."
-            : "Need VWAP, 50 SMA, round number, prior high, or support break."
+            ? "\(vwapPosition.shortName) · confirmed"
+            : "\(vwapPosition.shortName) · no level"
     }
 
     var patternGateDetail: String {
         guard levelGateState == .pass else {
-            return "Locked until level passes."
+            return "—"
         }
-        return patternConfirmed
-            ? "Rejection is visible now. Do not chase after it moves."
-            : "Wait for the rejection candle. No early entry."
+        return patternConfirmed ? "Confirmed" : "Waiting"
     }
 
     var isValidEntry: Bool {

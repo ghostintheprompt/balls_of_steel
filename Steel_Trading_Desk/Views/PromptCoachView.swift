@@ -26,16 +26,6 @@ struct PromptCoachView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Copy the right question for the current window. Use your tape values. No magic, no autopilot.")
-                        .font(DesignSystem.Typography.captionFont)
-                        .foregroundColor(DesignSystem.mutedText)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    // The schedule below only has something to copy during ~4
-                    // narrow windows a day -- outside those it was pure
-                    // countdown noise ("IN 171M", "PAST", nothing readable).
-                    // This is always live, built from the same real tape data
-                    // the dashboard shows, whatever time it is.
                     promptPanel(
                         title: "CURRENT TAPE",
                         accent: DesignSystem.amber,
@@ -486,7 +476,6 @@ class PromptCoachViewModel: ObservableObject {
         // Add data freshness indicator
         let freshness = dataFreshness(entry.timestamp)
         filledPrompt += "\n\n[DATA] Data entered: \(freshness)"
-        filledPrompt += "\n\nWARNING: Educational Tool: Analyze this setup and execute trades manually on your platform."
 
         return filledPrompt
     }

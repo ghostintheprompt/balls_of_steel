@@ -301,19 +301,19 @@ enum StrategySpec {
         var detailNote: String {
             switch self {
             case .regularHours:
-                return "VXX + VIX/SPX options live (09:30-16:15 ET)."
+                return "VXX + VIX/SPX opts live (09:30-16:15 ET)"
             case .earlyMorningGTH:
-                return "Early Morning GTH (07:30-09:25 ET): VXX + VIX/SPX options open — limit orders only, wider spreads."
+                return "07:30-09:25 ET · VXX + VIX/SPX opts · limit only"
             case .preOpenAuction:
-                return "09:25-09:30 ET auction transition: wait for 09:30 RTH open."
+                return "09:25-09:30 ET · pre-open auction"
             case .curbSession:
-                return "16:15-17:00 ET Curb: VXX options closed (frozen 16:15 chain); VXX EXTO shares + Cboe VIX/SPX Curb active."
+                return "16:15-17:00 ET · VXX opts closed · VIX/SPX Curb live"
             case .eveningEXTOOnly:
-                return "Evening maintenance: VXX EXTO shares active; options markets closed until 20:15 ET Cboe GTH."
+                return "EXTO shares only · VIX/SPX GTH opens 20:15 ET"
             case .overnightEXTOAndIndexGTH:
-                return "Overnight 24x5: VXX EXTO shares + Cboe VIX/SPX GTH (20:15-09:25 ET) active; VXX options CLOSED (chain frozen at 16:15 ET)."
+                return "EXTO shares + VIX/SPX GTH · VXX opts closed"
             case .weekendClosed:
-                return "Weekend closed (Fri 20:00 - Sun 20:00 ET)."
+                return "Closed (Fri 20:00 - Sun 20:00 ET)"
             }
         }
     }

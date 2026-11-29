@@ -666,7 +666,7 @@ struct SettingsView: View {
     private var compactAuditCard: some View {
         SystemsPanel(title: "ANGELA") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Same question Wall Street compliance asks: is the code actually doing what the strategy doc says, or has it drifted? Angela checks StrategySpec's real thresholds against the audited doc, deterministically, on demand.")
+                Text("Deterministic StrategySpec vs. runtime check.")
                     .font(DesignSystem.Typography.bodyFont)
                     .foregroundColor(DesignSystem.mutedText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -708,12 +708,12 @@ struct SettingsView: View {
 
     private var schwabCredentialStatusCopy: String {
         if liveTape.isLive {
-            return "Schwab is feeding the live tape on this device."
+            return "Live feed active."
         }
         if AppConfig.Schwab.hasOAuthTokens {
-            return "OAuth token is stored in Keychain on this device. Turn Live On when you want Schwab to feed the tape."
+            return "Token stored · toggle Live On."
         }
-        return "Keys are stored in Keychain. Live feed still needs the Schwab OAuth connection."
+        return "Keys stored · sign in below."
     }
 
     private var schwabStatusAccent: Color {
@@ -755,9 +755,9 @@ struct SettingsView: View {
 
     private var schwabPortalCallbackCopy: String {
         #if os(macOS)
-        return "Register exactly https://127.0.0.1:8182 in the Schwab Developer Portal. Steel always signs in through this Mac's local listener — it never redirects through a website."
+        return "Portal callback: https://127.0.0.1:8182"
         #else
-        return "Register exactly https://mdrn.app/apps/steeltradingdesk/schwab/oauth/callback in the Schwab Developer Portal."
+        return "Portal callback: https://mdrn.app/apps/steeltradingdesk/schwab/oauth/callback"
         #endif
     }
 

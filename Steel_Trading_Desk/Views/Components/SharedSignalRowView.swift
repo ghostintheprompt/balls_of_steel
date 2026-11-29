@@ -96,11 +96,11 @@ struct SharedSignalRowView: View {
     private var signalSummary: String {
         switch signal.kind {
         case .entry:
-            return "\(signal.direction.optionLabel) are green-lit. Size stays honest."
+            return "\(signal.direction.optionLabel) cleared · size by tier"
         case .watch:
-            return "Watch it. Promotion only if the tape keeps its word."
+            return "4/5 live · awaiting rejection candle"
         case .exit:
-            return "Either take the money or kill the lie."
+            return "Exit rule triggered"
         }
     }
 }

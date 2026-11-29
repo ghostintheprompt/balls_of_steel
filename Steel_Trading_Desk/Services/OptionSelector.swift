@@ -74,23 +74,23 @@ enum OptionSelector {
             switch regime {
             case .overnightEXTOAndIndexGTH:
                 return .closedFrozenChain(
-                    reason: "\(symbol.uppercased()) options are closed overnight (16:15-07:30 ET); Schwab chain holds frozen 16:15 ET quotes. VXX EXTO shares and Cboe VIX/SPX GTH options (20:15-09:25 ET) are active."
+                    reason: "\(symbol.uppercased()) opts closed (frozen 16:15 chain) · EXTO + VIX/SPX GTH live"
                 )
             case .curbSession:
                 return .closedFrozenChain(
-                    reason: "\(symbol.uppercased()) options closed at 16:15 ET (chain frozen). Cboe VIX/SPX Curb (16:15-17:00 ET) and VXX EXTO shares remain active."
+                    reason: "\(symbol.uppercased()) opts closed at 16:15 · VIX/SPX Curb live"
                 )
             case .eveningEXTOOnly:
                 return .closedFrozenChain(
-                    reason: "\(symbol.uppercased()) options are closed (chain frozen at 16:15 ET). Cboe VIX/SPX Overnight GTH opens at 20:15 ET; VXX options reopen at 07:30 ET."
+                    reason: "\(symbol.uppercased()) opts closed · VIX/SPX GTH opens 20:15 ET"
                 )
             case .preOpenAuction:
                 return .closedFrozenChain(
-                    reason: "09:25-09:30 ET pre-open auction transition — wait for 09:30 ET RTH open before pricing \(symbol.uppercased()) contracts."
+                    reason: "09:25-09:30 pre-open · wait for 09:30 RTH"
                 )
             case .weekendClosed:
                 return .closedFrozenChain(
-                    reason: "Weekend market closed (Fri 20:00 - Sun 20:00 ET); option chain quotes reflect Friday's close."
+                    reason: "Weekend closed · Friday chain frozen"
                 )
             case .regularHours, .earlyMorningGTH:
                 return .liveRegular
@@ -101,7 +101,7 @@ enum OptionSelector {
             return .liveRegular
         }
         return .liveExtendedGTH(
-            note: "LIMIT ORDERS ONLY — \(regime.shortLabel) (\(Int(gthMaxSpreadPercent * 100))% max spread gate)"
+            note: "LIMIT ONLY · \(regime.shortLabel) (≤\(Int(gthMaxSpreadPercent * 100))% spread)"
         )
     }
 
