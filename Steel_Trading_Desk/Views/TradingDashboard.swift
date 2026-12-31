@@ -866,6 +866,9 @@ private struct VXXStrategyState {
 
     var ratioPass: Bool {
         guard let entry else { return false }
+        if entry.instrument == .spy {
+            return entry.vixLevel <= 0 || entry.vixLevel < StrategySpec.vixCrisisLevel
+        }
         // Strict doc rule: ratio ≥ 1.45. Convergence is now surfaced as a
         // soft warning in `ratioDetail` rather than blocking the gate —
         // [[feedback-catch-drift-always]] said don't bolt on heuristics the
@@ -963,7 +966,16 @@ private struct VXXStrategyState {
 
     var ratioDetail: String {
         guard let entry else { return "—" }
-        if entry.instrument != .vxx { return "Switch to VXX" }
+        if entry.instrument == .spy {
+            if entry.vixLevel <= 0 { return "VIX —" }
+            if entry.vixLevel >= StrategySpec.vixCrisisLevel {
+                return String(format: "VIX %.2f · CRISIS ≥%.0f", entry.vixLevel, StrategySpec.vixCrisisLevel)
+            }
+            if entry.vixLevel >= StrategySpec.vixPauseLevel {
+                return String(format: "VIX %.2f · ELEVATED", entry.vixLevel)
+            }
+            return String(format: "VIX %.2f · NORMAL", entry.vixLevel)
+        }
         let passes = entry.ratio >= StrategySpec.minimumRatioForEntry
         let divSuffix: String = {
             guard let snap = liveSnapshot, snap.isDiverging else { return "" }
@@ -989,7 +1001,10 @@ private struct VXXStrategyState {
     var patternDetail: String {
         guard let entry else { return "—" }
         if entry.patternConfirmed {
-            let label = liveSnapshot?.detectedPatternSummary ?? "Confirmed"
+            let summary = entry.instrument == .spy
+                ? liveSnapshot?.spyPatternSummary
+                : liveSnapshot?.detectedPatternSummary
+            let label = summary ?? "Confirmed"
             return entry.arrowSignal == .none
                 ? label
                 : "\(label) · \(entry.arrowSignal.displayName)"
@@ -1000,21 +1015,21 @@ private struct VXXStrategyState {
     var decisionDetail: String {
         guard let entry else { return "Enter tape or enable Live." }
         if ready {
+            let tierText = entry.instrument == .spy ? "SPY SETUP" : entry.ratioTier
             if entry.timeWindow.isAnchorWindow {
-                return "\(entry.ratioTier) · 100% size · 16:15 close"
+                return "\(tierText) · 100% size · 16:15 close"
             }
             let pct = Int(entry.timeWindow.positionSizeMultiplier * 100)
-            return "\(entry.ratioTier) · \(pct)% cap (\(entry.timeWindow.shortName)) · 16:15 close"
+            return "\(tierText) · \(pct)% cap (\(entry.timeWindow.shortName)) · 16:15 close"
         }
         if stalkingPattern {
-            return "4/5 live · awaiting rejection candle"
+            return "4/5 live · awaiting pattern candle"
         }
         return "Stand by."
     }
 
     var commandTitle: String {
         guard let entry else { return "ENTER TAPE" }
-        if entry.instrument != .vxx { return "SWITCH TO VXX" }
         if ready { return "CLEARED" }
         if !volumePass { return "NO TRADE" }
         if !windowPass { return "NO TRADE" }
@@ -1408,10 +1423,29 @@ private enum MacTerminalSheet: Identifiable {
 private struct MacTerminalView: View {
     @ObservedObject var signalMonitor: SignalMonitor
     @ObservedObject var marketPulse: MarketPulse
+    @ObservedObject private var liveTape = LiveTapeService.shared
     let entry: MarketDataEntry?
     let state: VXXStrategyState
 
+    @State private var selectedInstrument: TradingInstrument = .vxx
     @State private var activeSheet: MacTerminalSheet?
+
+    private var activeEntry: MarketDataEntry? {
+        if selectedInstrument == .spy {
+            if let snap = liveTape.lastSnapshot,
+               let liveSpy = LiveTapeService.spyEntry(from: snap, newsRisk: entry?.newsRisk ?? .none) {
+                return liveSpy
+            }
+            if entry?.instrument == .spy { return entry }
+            return nil
+        }
+        return entry
+    }
+
+    private var activeState: VXXStrategyState {
+        if selectedInstrument == .vxx { return state }
+        return VXXStrategyState(entry: activeEntry, liveSnapshot: liveTape.lastSnapshot)
+    }
 
     #if os(macOS)
     private var tapeSheetSize: CGSize {
@@ -1457,7 +1491,7 @@ private struct MacTerminalView: View {
             case .chain:
                 ZStack {
                     DesignSystem.bg.ignoresSafeArea()
-                    VXXChainSheetView(entry: entry)
+                    VXXChainSheetView(initialSymbol: selectedInstrument.symbol, entry: activeEntry)
                 }
                     #if os(macOS)
                     .frame(minWidth: 820, idealWidth: 920, minHeight: 600, idealHeight: 680)
@@ -1471,14 +1505,18 @@ private struct MacTerminalView: View {
         let metrics = MacDeskMetrics(width: width)
 
         VStack(spacing: 0) {
-            TickerStripView(entry: entry, marketPulse: marketPulse)
+            TickerStripView(
+                entry: activeEntry,
+                marketPulse: marketPulse,
+                selectedInstrument: $selectedInstrument
+            )
 
             if metrics.isStacked {
                 stackedTerminalBody
             } else {
                 HStack(spacing: 0) {
                     if metrics.showsLeftRail {
-                        LeftRailView(state: state, marketPulse: marketPulse)
+                        LeftRailView(state: activeState, marketPulse: marketPulse)
                             .frame(width: metrics.leftRailWidth)
                             .frame(maxHeight: .infinity, alignment: .top)
 
@@ -1489,10 +1527,10 @@ private struct MacTerminalView: View {
 
                     VStack(spacing: 0) {
                         if !metrics.showsLeftRail {
-                            CompactGateStripView(state: state)
+                            CompactGateStripView(state: activeState)
                         }
 
-                        ChartCenterView(symbol: entry?.instrument ?? .vxx)
+                        ChartCenterView(symbol: selectedInstrument)
                     }
                     .frame(minWidth: metrics.minimumChartWidth, maxWidth: .infinity, maxHeight: .infinity)
 
@@ -1501,8 +1539,8 @@ private struct MacTerminalView: View {
                         .frame(width: 1)
 
                     RightRailView(
-                        state: state,
-                        entry: entry,
+                        state: activeState,
+                        entry: activeEntry,
                         signalMonitor: signalMonitor,
                         onEditTape: { activeSheet = .tape },
                         onSecondRead: { activeSheet = .prompt },
@@ -1515,15 +1553,15 @@ private struct MacTerminalView: View {
                 .frame(maxHeight: .infinity)
             }
 
-            StatusFooterView(marketPulse: marketPulse, entry: entry)
+            StatusFooterView(marketPulse: marketPulse, entry: activeEntry)
         }
     }
 
     private var stackedTerminalBody: some View {
         VStack(spacing: 0) {
-            CompactGateStripView(state: state)
+            CompactGateStripView(state: activeState)
 
-            ChartCenterView(symbol: entry?.instrument ?? .vxx)
+            ChartCenterView(symbol: selectedInstrument)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Rectangle()
@@ -1531,8 +1569,8 @@ private struct MacTerminalView: View {
                 .frame(height: 1)
 
             RightRailView(
-                state: state,
-                entry: entry,
+                state: activeState,
+                entry: activeEntry,
                 signalMonitor: signalMonitor,
                 onEditTape: { activeSheet = .tape },
                 onSecondRead: { activeSheet = .prompt },
@@ -1580,6 +1618,7 @@ private struct MacDeskMetrics {
 private struct TickerStripView: View {
     let entry: MarketDataEntry?
     @ObservedObject var marketPulse: MarketPulse
+    @Binding var selectedInstrument: TradingInstrument
     @ObservedObject private var liveTape = LiveTapeService.shared
     @State private var schwabCredentialRevision = 0
     @State private var now = Date()
@@ -1589,13 +1628,19 @@ private struct TickerStripView: View {
         HStack(spacing: 0) {
             connectivityCell
             divider
-            tickerCell("VXX", value: priceText, accent: DesignSystem.text)
+            instrumentSwitcher
+            divider
+            tickerCell(selectedInstrument.symbol, value: priceText, accent: DesignSystem.text)
             divider
             tickerCell("BID/ASK", value: bidAskText, accent: DesignSystem.text)
             divider
             tickerCell("VIX", value: vixText, accent: DesignSystem.text)
             divider
-            tickerCell("VXX/VIX", value: ratioText, accent: ratioAccent)
+            if selectedInstrument == .vxx {
+                tickerCell("VXX/VIX", value: ratioText, accent: ratioAccent)
+            } else {
+                tickerCell("SPY Δ", value: spyChangeText, accent: spyChangeAccent)
+            }
             divider
             tickerCell("VWAP", value: vwapText, accent: DesignSystem.vwap)
             divider
@@ -1707,9 +1752,47 @@ private struct TickerStripView: View {
     // Bid/ask ticks on essentially every real quote, unlike the volume
     // aggregate -- the fastest way to eyeball whether the feed is genuinely
     // live right now versus re-showing a stale print.
+    private var instrumentSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach([TradingInstrument.vxx, TradingInstrument.spy], id: \.self) { inst in
+                let active = selectedInstrument == inst
+                Button {
+                    selectedInstrument = inst
+                } label: {
+                    Text(inst.symbol)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundColor(active ? .black : DesignSystem.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(active ? DesignSystem.amber : Color.clear)
+                        .overlay(
+                            Rectangle().stroke(active ? Color.clear : DesignSystem.hairline, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
     private var bidAskText: String {
-        guard let snap = liveTape.lastSnapshot, snap.vxxBid > 0, snap.vxxAsk > 0 else { return "—" }
-        return String(format: "%.2f/%.2f", snap.vxxBid, snap.vxxAsk)
+        guard let snap = liveTape.lastSnapshot else { return "—" }
+        let bid = selectedInstrument == .spy ? snap.spyBid : snap.vxxBid
+        let ask = selectedInstrument == .spy ? snap.spyAsk : snap.vxxAsk
+        guard bid > 0, ask > 0 else { return "—" }
+        return String(format: "%.2f/%.2f", bid, ask)
+    }
+
+    private var spyChangeText: String {
+        guard let snap = liveTape.lastSnapshot, snap.spyPrice > 0 else { return "—" }
+        return String(format: "%+.2f%%", snap.spyPctChange)
+    }
+
+    private var spyChangeAccent: Color {
+        guard let snap = liveTape.lastSnapshot, snap.spyPrice > 0 else { return DesignSystem.muted }
+        return snap.spyPctChange >= 0 ? DesignSystem.long : DesignSystem.short
     }
 
     private var vixText: String {
@@ -1857,7 +1940,7 @@ private struct LeftRailView: View {
                 .padding(.top, 12)
                 .padding(.horizontal, 12)
 
-            Text("VXX / VIX / VWAP")
+            Text(state.entry?.instrument == .spy ? "SPY / VIX / VWAP" : "VXX / VIX / VWAP")
                 .font(DesignSystem.Typography.bodyFont)
                 .foregroundColor(DesignSystem.text2)
                 .padding(.horizontal, 12)
@@ -1867,7 +1950,7 @@ private struct LeftRailView: View {
             VStack(spacing: 1) {
                 gateRow(1, "VOLUME", state.volumeDetail, status: state.volumeStatus, isBlocker: state.firstFailingGateIndex == 1)
                 gateRow(2, "WINDOW", state.windowDetail, status: state.windowStatus, isBlocker: state.firstFailingGateIndex == 2)
-                gateRow(3, "VXX/VIX", state.ratioDetail, status: state.ratioStatus, isBlocker: state.firstFailingGateIndex == 3)
+                gateRow(3, state.entry?.instrument == .spy ? "VIX REGIME" : "VXX/VIX", state.ratioDetail, status: state.ratioStatus, isBlocker: state.firstFailingGateIndex == 3)
                 gateRow(4, "VWAP / LEVEL", state.levelDetail, status: state.levelStatus, isBlocker: state.firstFailingGateIndex == 4)
                 gateRow(5, "PATTERN", state.patternDetail, status: state.patternStatus, isBlocker: state.firstFailingGateIndex == 5)
             }
@@ -2255,7 +2338,7 @@ private struct ChartCenterView: View {
                     .background(DesignSystem.bg1)
                     .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .top)
             }
-            if showRatio, let series = currentSeries, !series.candles.isEmpty {
+            if symbol == .vxx, showRatio, let series = currentSeries, !series.candles.isEmpty {
                 RatioDivergencePanel(
                     series: series,
                     snapshot: liveTape.lastSnapshot,
@@ -2383,10 +2466,10 @@ private struct ChartCenterView: View {
     }
 
     private var currentSeries: PhoneChartSeries? {
-        let bars = liveTape.lastSnapshot?.vxxCandles ?? []
+        let snap = liveTape.lastSnapshot
+        let bars = (symbol == .spy ? snap?.spyCandles : snap?.vxxCandles) ?? []
         guard AppConfig.Schwab.hasOAuthTokens, !bars.isEmpty else { return nil }
         let bucket = Self.timeframeBuckets[selectedTimeframe] ?? 300
-        let snap = liveTape.lastSnapshot
         let vxxPrev = snap.flatMap { s -> Double? in
             let denom = 1.0 + s.vxxPctChange / 100.0
             return denom > 0 ? s.vxxPrice / denom : nil
@@ -2397,8 +2480,8 @@ private struct ChartCenterView: View {
         }
         return PhoneChartSeries.build(
             from: bars,
-            vixRaw: snap?.vixCandles ?? [],
-            fallbackVix: snap?.vixPrice ?? 0,
+            vixRaw: symbol == .vxx ? (snap?.vixCandles ?? []) : [],
+            fallbackVix: symbol == .vxx ? (snap?.vixPrice ?? 0) : 0,
             vxxPrevClose: vxxPrev,
             vixPrevClose: vixPrev,
             bucketSeconds: bucket
@@ -2762,13 +2845,14 @@ private struct RightRailView: View {
     }()
 
     private func fetchSuggestion() {
-        guard let entry = state.entry, entry.instrument == .vxx else { return }
+        guard let entry = state.entry else { return }
+        let sym = entry.instrument.symbol
         isFetchingSuggestion = true
         suggestion = nil
         suggestionError = nil
         suggestionSessionNote = nil
 
-        let availability = OptionSelector.chainAvailability(symbol: "VXX")
+        let availability = OptionSelector.chainAvailability(symbol: sym)
         if case .closedFrozenChain(let reason) = availability {
             suggestionError = reason
             isFetchingSuggestion = false
@@ -2780,17 +2864,20 @@ private struct RightRailView: View {
 
         Task {
             do {
-                let chain = try await SchwabService.shared.fetchOptionsChain("VXX")
-                let tier = StrategySpec.tier(forRatio: entry.ratio)
+                let chain = try await SchwabService.shared.fetchOptionsChain(sym)
+                let tier = entry.instrument == .vxx
+                    ? StrategySpec.tier(forRatio: entry.ratio)
+                    : StrategySpec.tier(forRatio: StrategySpec.minimumRatioForEntry)
                 let windowMultiplier = entry.timeWindow.positionSizeMultiplier
                 let budget = Double(tier.maxPositionDollars) * windowMultiplier
+                let side: OptionType = (entry.instrument == .spy && liveTape.lastSnapshot?.spyPatternBias == .bullish) ? .call : .put
                 guard budget > 0 else {
                     suggestionError = "No position size configured for the \(tier.label) tier."
                     isFetchingSuggestion = false
                     return
                 }
                 if let result = OptionSelector.suggestWithFallback(
-                    side: .put,
+                    side: side,
                     chain: chain,
                     budget: budget,
                     isExtendedGTH: availability.isExtendedGTH
@@ -3028,16 +3115,16 @@ private struct RightRailView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: VXX CHAIN
+    // MARK: OPTIONS CHAIN
     private var vxxChainSection: some View {
         Button(action: onOpenChain) {
             HStack {
-                Text("VXX CHAIN")
+                Text("OPTIONS CHAIN")
                     .font(DesignSystem.Typography.labelFont)
                     .tracking(1.6)
                     .foregroundColor(DesignSystem.amber)
                 Spacer()
-                Text("PUTS")
+                Text(entry?.instrument.symbol ?? "VXX")
                     .font(DesignSystem.Typography.labelFont)
                     .tracking(1.0)
                     .foregroundColor(DesignSystem.muted)
@@ -5166,8 +5253,10 @@ private struct PhoneGateDetailSheet: View {
 
 private struct VXXChainSheetView: View {
     @Environment(\.dismiss) private var dismiss
+    let initialSymbol: String
     let entry: MarketDataEntry?
 
+    @State private var activeSymbol: String = "VXX"
     @State private var chain: OptionsChain?
     @State private var suggestion: ContractSuggestion?
     @State private var errorMessage: String?
@@ -5177,6 +5266,12 @@ private struct VXXChainSheetView: View {
     @State private var selectedExpiration: String = "ALL"
     @State private var qualifiedOnly: Bool = false
     @State private var copiedContractID: UUID?
+
+    init(initialSymbol: String = "VXX", entry: MarketDataEntry?) {
+        self.initialSymbol = initialSymbol
+        self.entry = entry
+        _activeSymbol = State(initialValue: initialSymbol)
+    }
 
     private enum ContractFit {
         case bestPick
@@ -5321,13 +5416,37 @@ private struct VXXChainSheetView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Text("VXX OPTIONS CHAIN")
+            Text("\(activeSymbol) OPTIONS CHAIN")
                 .font(DesignSystem.Typography.labelFont)
                 .tracking(1.6)
                 .foregroundColor(DesignSystem.amber)
 
+            HStack(spacing: 2) {
+                ForEach(["VXX", "SPY"], id: \.self) { sym in
+                    let isSelected = activeSymbol == sym
+                    Button {
+                        guard activeSymbol != sym else { return }
+                        activeSymbol = sym
+                        selectedExpiration = "ALL"
+                        chain = nil
+                        suggestion = nil
+                        Task { await loadChain() }
+                    } label: {
+                        Text(sym)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(isSelected ? .black : DesignSystem.muted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(isSelected ? DesignSystem.amber : DesignSystem.bg)
+                            .overlay(Rectangle().stroke(isSelected ? Color.clear : DesignSystem.hairline, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             if let underlying = chain?.underlyingPrice, underlying > 0 {
-                Text(String(format: "VXX $%.2f", underlying))
+                Text(String(format: "%@ $%.2f", activeSymbol, underlying))
                     .font(DesignSystem.Typography.captionFont)
                     .foregroundColor(DesignSystem.text)
             }
@@ -5668,7 +5787,7 @@ private struct VXXChainSheetView: View {
         errorMessage = nil
         sessionBanner = nil
 
-        let availability = OptionSelector.chainAvailability(symbol: "VXX")
+        let availability = OptionSelector.chainAvailability(symbol: activeSymbol)
         if case .closedFrozenChain(let reason) = availability {
             sessionBanner = reason
         } else if case .liveExtendedGTH(let note) = availability {
@@ -5676,10 +5795,10 @@ private struct VXXChainSheetView: View {
         }
 
         do {
-            let fetched = try await SchwabService.shared.fetchOptionsChain("VXX")
+            let fetched = try await SchwabService.shared.fetchOptionsChain(activeSymbol)
             chain = fetched
             suggestion = OptionSelector.suggestWithFallback(
-                side: .put,
+                side: selectedSide,
                 chain: fetched,
                 budget: budget,
                 isExtendedGTH: availability.isExtendedGTH

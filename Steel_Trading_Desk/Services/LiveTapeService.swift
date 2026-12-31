@@ -38,6 +38,15 @@ final class LiveTapeService: ObservableObject {
         let vxxCandles: [Candle]      // today's 1m bars from the provider
         let vixCandles: [Candle]      // today's $VIX 1m bars for intraday ratio & divergence chart
         let detectedPatternSummary: String? // e.g. "Shooting Star · 5m" when Gate 5 fires
+        // Live SPY tape (polled in parallel so VXX | SPY switching is instant)
+        let spyPrice: Double
+        let spyPctChange: Double
+        let spyVwap: Double
+        let spyBid: Double
+        let spyAsk: Double
+        let spyCandles: [Candle]
+        let spyPatternSummary: String?
+        let spyPatternBias: CandlestickPattern.TradingBias?
         let timestamp: Date
 
         // Bid/ask moves on essentially every real quote tick, unlike the
@@ -129,15 +138,32 @@ final class LiveTapeService: ObservableObject {
         do {
             async let vxxQuote = provider.quote("VXX")
             async let vixQuote = provider.quote("^VIX")
+            async let spyQuoteTask: Quote? = try? provider.quote("SPY")
 
             let vxx = try await vxxQuote
             let vix = try await vixQuote
+            let spy = await spyQuoteTask
 
             MarketDataService.shared.updateQuoteCache(vxx)
             MarketDataService.shared.updateQuoteCache(vix)
+            if let spy {
+                MarketDataService.shared.updateQuoteCache(spy)
+            }
 
+            let now = Date()
             let (entry, detectedPatternSummary) = composeEntry(vxx: vxx, vix: vix)
             persist(entry)
+
+            let spyReadout: LiveGateReadout? = spy.map {
+                Self.liveGateReadout(
+                    candles: $0.recentCandles,
+                    price: $0.price,
+                    sessionVWAP: $0.vwap,
+                    now: now,
+                    allowBullishPatterns: true
+                )
+            }
+
             lastSnapshot = LiveSnapshot(
                 vxxPrice: vxx.price,
                 vxxPctChange: pctChange(price: vxx.price, prevClose: vxx.previousClose),
@@ -150,7 +176,15 @@ final class LiveTapeService: ObservableObject {
                 vxxCandles: vxx.recentCandles,
                 vixCandles: vix.recentCandles,
                 detectedPatternSummary: detectedPatternSummary,
-                timestamp: Date()
+                spyPrice: spy?.price ?? 0,
+                spyPctChange: spy.map { pctChange(price: $0.price, prevClose: $0.previousClose) } ?? 0,
+                spyVwap: spy?.vwap ?? 0,
+                spyBid: spy?.bid ?? 0,
+                spyAsk: spy?.ask ?? 0,
+                spyCandles: spy?.recentCandles ?? [],
+                spyPatternSummary: spyReadout?.detectedPatternSummary,
+                spyPatternBias: spyReadout?.detectedPatternBias,
+                timestamp: now
             )
             lastTickAt = Date()
             lastError = nil
@@ -260,22 +294,66 @@ final class LiveTapeService: ObservableObject {
         return (entry, live.detectedPatternSummary)
     }
 
+    /// Composes a live `MarketDataEntry` for SPY from the latest snapshot so
+    /// switching the desk to SPY drives the full Order of Attack, chart,
+    /// Prompt Desk, and Options Chain with real Schwab data without disturbing
+    /// the persisted VXX feed.
+    static func spyEntry(from snap: LiveSnapshot, newsRisk: NewsRiskInput = .none) -> MarketDataEntry? {
+        guard snap.spyPrice > 0 else { return nil }
+        let now = snap.timestamp
+        let vwapPosition: VWAPPosition = {
+            let epsilon = max(snap.spyPrice * 0.0005, 0.01)
+            if snap.spyPrice > snap.spyVwap + epsilon { return .above }
+            if snap.spyPrice < snap.spyVwap - epsilon { return .below }
+            return .at
+        }()
+        let timeWindow = Self.currentTimeWindow(
+            at: now,
+            extendedWatchEnabled: AppConfig.ExtendedHours.isWatchEnabled
+        )
+        let volumePercent = Self.volumePercent(from: snap.spyCandles, now: now)
+        let live = Self.liveGateReadout(
+            candles: snap.spyCandles,
+            price: snap.spyPrice,
+            sessionVWAP: snap.spyVwap,
+            now: now,
+            allowBullishPatterns: true
+        )
+        return MarketDataEntry(
+            instrument: .spy,
+            price: snap.spyPrice,
+            vixLevel: snap.vixPrice,
+            volumePercent: volumePercent,
+            vwapPosition: vwapPosition,
+            vwapValue: snap.spyVwap,
+            arrowSignal: live.arrowSignal,
+            keyLevelConfirmed: live.keyLevelConfirmed,
+            patternConfirmed: live.patternConfirmed,
+            timeWindow: timeWindow,
+            newsRisk: newsRisk,
+            timestamp: now
+        )
+    }
+
     struct LiveGateReadout {
         let patternConfirmed: Bool
         let keyLevelConfirmed: Bool
         let arrowSignal: ArrowSignalInput
         let detectedPatternSummary: String?
+        let detectedPatternBias: CandlestickPattern.TradingBias?
 
         init(
             patternConfirmed: Bool,
             keyLevelConfirmed: Bool,
             arrowSignal: ArrowSignalInput,
-            detectedPatternSummary: String? = nil
+            detectedPatternSummary: String? = nil,
+            detectedPatternBias: CandlestickPattern.TradingBias? = nil
         ) {
             self.patternConfirmed = patternConfirmed
             self.keyLevelConfirmed = keyLevelConfirmed
             self.arrowSignal = arrowSignal
             self.detectedPatternSummary = detectedPatternSummary
+            self.detectedPatternBias = detectedPatternBias
         }
     }
 
@@ -288,13 +366,14 @@ final class LiveTapeService: ObservableObject {
     ///   2. 1-minute precision bars (the ThinkOrSwim Panel 2 entry timeframe),
     /// checking both the just-completed bar (`count - 2`) and forming bar (`count - 1`)
     /// within an active recency window so a valid closed rejection candle isn't
-    /// erased 1 second into the next minute, and filtering out purely bullish
-    /// `Hammer` bottom patterns on VXX put fades.
+    /// erased 1 second into the next minute. Filters out purely bullish `Hammer`
+    /// bottom patterns on VXX put fades unless `allowBullishPatterns` is true (SPY).
     static func liveGateReadout(
         candles: [Candle],
         price: Double,
         sessionVWAP: Double = 0,
-        now: Date = Date()
+        now: Date = Date(),
+        allowBullishPatterns: Bool = false
     ) -> LiveGateReadout {
         guard candles.count >= 15 else {
             return LiveGateReadout(patternConfirmed: false, keyLevelConfirmed: false, arrowSignal: .none)
@@ -310,7 +389,7 @@ final class LiveTapeService: ObservableObject {
             guard avg5mVol > 0 else { return nil }
             let recentCutoff = now.addingTimeInterval(-450) // covers forming 5m bar + just-closed 5m bar (2.5m grace)
             return recognizer.detectPatternsAcrossSeries(candles: fiveMinBars, averageVolume: avg5mVol)
-                .filter { $0.pattern.type.tradingBias != .bullish && $0.candle.timestamp >= recentCutoff }
+                .filter { (allowBullishPatterns || $0.pattern.type.tradingBias != .bullish) && $0.candle.timestamp >= recentCutoff }
                 .last?.pattern
         }()
 
@@ -320,16 +399,18 @@ final class LiveTapeService: ObservableObject {
             guard avg1mVol > 0 else { return nil }
             let recentCutoff = now.addingTimeInterval(-150) // covers forming 1m bar + prior closed 1m bar
             return recognizer.detectPatternsAcrossSeries(candles: candles, averageVolume: avg1mVol)
-                .filter { $0.pattern.type.tradingBias != .bullish && $0.candle.timestamp >= recentCutoff }
+                .filter { (allowBullishPatterns || $0.pattern.type.tradingBias != .bullish) && $0.candle.timestamp >= recentCutoff }
                 .last?.pattern
         }()
 
         let hasPattern = (latest5mHit != nil) || (latest1mHit != nil)
+        let winningHit = latest5mHit ?? latest1mHit
         let detectedPatternSummary: String? = {
             if let hit5m = latest5mHit { return "\(hit5m.type.rawValue) · 5m" }
             if let hit1m = latest1mHit { return "\(hit1m.type.rawValue) · 1m" }
             return nil
         }()
+        let detectedPatternBias = winningHit?.type.tradingBias
 
         // 2. Key-level confirmation (honors every level stated in the ToS setup doc & UI copy:
         //    pivot S/R, 50 SMA / 20 SMA, VWAP or >=0.75% over-VWAP extension, session spike high,
@@ -372,7 +453,8 @@ final class LiveTapeService: ObservableObject {
                 patternConfirmed: hasPattern,
                 keyLevelConfirmed: keyLevel,
                 arrowSignal: .none,
-                detectedPatternSummary: detectedPatternSummary
+                detectedPatternSummary: detectedPatternSummary,
+                detectedPatternBias: detectedPatternBias
             )
         }
 
@@ -397,7 +479,8 @@ final class LiveTapeService: ObservableObject {
             patternConfirmed: hasPattern,
             keyLevelConfirmed: keyLevel,
             arrowSignal: arrowInput,
-            detectedPatternSummary: detectedPatternSummary
+            detectedPatternSummary: detectedPatternSummary,
+            detectedPatternBias: detectedPatternBias
         )
     }
 
