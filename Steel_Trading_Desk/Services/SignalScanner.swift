@@ -48,7 +48,7 @@ class SignalScanner: ObservableObject {
     private func setupManualDataListener() {
         let symbols = ["VXX", "SPY"]
         Publishers.MergeMany(
-            symbols.map { marketData.subscribeToMarketData(symbol: $0).compactMap { $0 } }
+            symbols.map { marketData.observeManualData(symbol: $0).compactMap { $0 } }
         )
         .sink { [weak self] data in
             Task { @MainActor in

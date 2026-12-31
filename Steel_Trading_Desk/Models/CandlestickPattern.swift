@@ -76,8 +76,15 @@ class PatternRecognizer {
     private let volumeFactorThreshold = 2.0 // 200% of average
     private let bodyFactorThreshold = 0.1   // 10% body size for Doji
 
-    /// Detect all patterns in recent candles
-    func detectPatterns(candles: [Candle], averageVolume: Int) -> [CandlestickPattern] {
+    /// Detect all patterns in recent candles.
+    /// `requireVolumeSurge`: `true` for audited Gate 5 / strategy checks;
+    /// `false` for ThinkOrSwim-style chart overlays that mark every candle shape
+    /// and distinguish volume-confirmed hits via `.strong` signal strength.
+    func detectPatterns(
+        candles: [Candle],
+        averageVolume: Int,
+        requireVolumeSurge: Bool = true
+    ) -> [CandlestickPattern] {
         guard candles.count >= 3 else { return [] }
 
         var patterns: [CandlestickPattern] = []
@@ -87,27 +94,52 @@ class PatternRecognizer {
         let previousCandles = Array(candles.dropLast())
 
         // Shooting Star detection
-        if let pattern = detectShootingStar(current: currentCandle, previous: previousCandles, avgVolume: averageVolume) {
+        if let pattern = detectShootingStar(
+            current: currentCandle,
+            previous: previousCandles,
+            avgVolume: averageVolume,
+            requireVolumeSurge: requireVolumeSurge
+        ) {
             patterns.append(pattern)
         }
 
         // Doji detection
-        if let pattern = detectDoji(current: currentCandle, previous: previousCandles, avgVolume: averageVolume) {
+        if let pattern = detectDoji(
+            current: currentCandle,
+            previous: previousCandles,
+            avgVolume: averageVolume,
+            requireVolumeSurge: requireVolumeSurge
+        ) {
             patterns.append(pattern)
         }
 
         // Hammer detection
-        if let pattern = detectHammer(current: currentCandle, previous: previousCandles, avgVolume: averageVolume) {
+        if let pattern = detectHammer(
+            current: currentCandle,
+            previous: previousCandles,
+            avgVolume: averageVolume,
+            requireVolumeSurge: requireVolumeSurge
+        ) {
             patterns.append(pattern)
         }
 
         // Hanging Man detection
-        if let pattern = detectHangingMan(current: currentCandle, previous: previousCandles, avgVolume: averageVolume) {
+        if let pattern = detectHangingMan(
+            current: currentCandle,
+            previous: previousCandles,
+            avgVolume: averageVolume,
+            requireVolumeSurge: requireVolumeSurge
+        ) {
             patterns.append(pattern)
         }
 
         // Bearish Engulfing detection
-        if let pattern = detectBearishEngulfing(current: currentCandle, previous: previousCandles, avgVolume: averageVolume) {
+        if let pattern = detectBearishEngulfing(
+            current: currentCandle,
+            previous: previousCandles,
+            avgVolume: averageVolume,
+            requireVolumeSurge: requireVolumeSurge
+        ) {
             patterns.append(pattern)
         }
 
@@ -117,26 +149,39 @@ class PatternRecognizer {
     /// Scan the entire candle series and surface every pattern hit, indexed by
     /// the candle that triggered it. Used by chart overlays that mark every
     /// historical pattern, not just the most recent.
-    func detectPatternsAcrossSeries(candles: [Candle], averageVolume: Int) -> [(candle: Candle, pattern: CandlestickPattern)] {
+    func detectPatternsAcrossSeries(
+        candles: [Candle],
+        averageVolume: Int,
+        requireVolumeSurge: Bool = true
+    ) -> [(candle: Candle, pattern: CandlestickPattern)] {
         guard candles.count >= 3 else { return [] }
         var out: [(Candle, CandlestickPattern)] = []
         // Need at least 2 prior candles for trend / engulfing context.
         for i in 2..<candles.count {
             let context = Array(candles[0...i])
-            let patterns = detectPatterns(candles: context, averageVolume: averageVolume)
+            let patterns = detectPatterns(
+                candles: context,
+                averageVolume: averageVolume,
+                requireVolumeSurge: requireVolumeSurge
+            )
             for p in patterns { out.append((candles[i], p)) }
         }
         return out
     }
 
     // MARK: - Shooting Star Detection
-    private func detectShootingStar(current: Candle, previous: [Candle], avgVolume: Int) -> CandlestickPattern? {
+    private func detectShootingStar(
+        current: Candle,
+        previous: [Candle],
+        avgVolume: Int,
+        requireVolumeSurge: Bool
+    ) -> CandlestickPattern? {
         // Shooting Star criteria:
         // 1. Small body (< 30% of total range)
         // 2. Long upper shadow (> 2x body size)
         // 3. Little to no lower shadow
         // 4. Appears after uptrend
-        // 5. Volume confirmation (> 200% average)
+        // 5. Volume confirmation (> 200% average) when requireVolumeSurge is true
 
         guard current.totalRange > 0 else { return nil }
         let bodyPercent = current.bodyPercent
@@ -149,12 +194,13 @@ class PatternRecognizer {
         let bullishCount = recentTrend.filter { $0.isBullish }.count
         let priorHigh = recentTrend.map(\.high).max() ?? current.high
         let isUptrend = bullishCount >= 2 || (bullishCount >= 1 && current.high >= priorHigh)
+        let hasVolumeSurge = avgVolume > 0 && current.volume >= Int(Double(avgVolume) * volumeFactorThreshold)
 
         guard bodyPercent < StrategySpec.smallBodyMaxPercent,
               upperShadowRatio >= StrategySpec.shadowToBodyRatio,
               lowerShadowRatio <= StrategySpec.oppositeShadowMaxPercent,
               isUptrend,
-              current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
+              (!requireVolumeSurge || hasVolumeSurge) else {
             return nil
         }
 
@@ -162,10 +208,12 @@ class PatternRecognizer {
         let strength = calculateStrength(
             bodyPercent: bodyPercent,
             shadowRatio: upperShadowRatio,
-            volumeRatio: Double(current.volume) / Double(avgVolume)
+            volumeRatio: avgVolume > 0 ? Double(current.volume) / Double(avgVolume) : 0
         )
 
-        let signal: CandlestickPattern.PatternSignal = strength >= 0.8 ? .strong : strength >= 0.6 ? .moderate : .weak
+        let signal: CandlestickPattern.PatternSignal = hasVolumeSurge
+            ? (strength >= 0.8 ? .strong : .moderate)
+            : .moderate
 
         return CandlestickPattern(
             type: .shootingStar,
@@ -177,32 +225,38 @@ class PatternRecognizer {
     }
 
     // MARK: - Doji Detection
-    private func detectDoji(current: Candle, previous: [Candle], avgVolume: Int) -> CandlestickPattern? {
+    private func detectDoji(
+        current: Candle,
+        previous: [Candle],
+        avgVolume: Int,
+        requireVolumeSurge: Bool
+    ) -> CandlestickPattern? {
         // Doji criteria:
         // 1. Very small body (< 10% of total range)
         // 2. Upper and lower shadows present
         // 3. Indecision at key levels
-        // 4. Volume confirmation
+        // 4. Volume confirmation when requireVolumeSurge is true
 
         let bodyPercent = current.bodyPercent
+        let hasVolume = avgVolume > 0 && current.volume >= avgVolume
 
         // Accept standard cross Doji as well as Gravestone Doji (lowerShadow == 0,
         // pure top rejection wick) and Dragonfly Doji (upperShadow == 0).
         guard current.totalRange > 0,
               bodyPercent <= bodyFactorThreshold,
               (current.upperShadow > 0 || current.lowerShadow > 0),
-              current.volume >= avgVolume else {
+              (!requireVolumeSurge || hasVolume) else {
             return nil
         }
 
         // Check if at key level (near recent high/low)
         let recentHigh = previous.suffix(5).map { $0.high }.max() ?? 0
         let recentLow = previous.suffix(5).map { $0.low }.min() ?? 0
-        let isAtKeyLevel = abs(current.close - recentHigh) / recentHigh < 0.01 ||
-                          abs(current.close - recentLow) / recentLow < 0.01
+        let isAtKeyLevel = (recentHigh > 0 && abs(current.close - recentHigh) / recentHigh < 0.01) ||
+                          (recentLow > 0 && abs(current.close - recentLow) / recentLow < 0.01)
 
         let strength = bodyPercent < 0.05 ? 1.0 : 0.7
-        let signal: CandlestickPattern.PatternSignal = isAtKeyLevel ? .strong : .moderate
+        let signal: CandlestickPattern.PatternSignal = (isAtKeyLevel && hasVolume) ? .strong : .moderate
 
         return CandlestickPattern(
             type: .doji,
@@ -214,13 +268,18 @@ class PatternRecognizer {
     }
 
     // MARK: - Hammer Detection
-    private func detectHammer(current: Candle, previous: [Candle], avgVolume: Int) -> CandlestickPattern? {
+    private func detectHammer(
+        current: Candle,
+        previous: [Candle],
+        avgVolume: Int,
+        requireVolumeSurge: Bool
+    ) -> CandlestickPattern? {
         // Hammer criteria:
         // 1. Small body (< 30% of total range)
         // 2. Long lower shadow (> 2x body size)
         // 3. Little to no upper shadow
         // 4. Appears after downtrend
-        // 5. Volume confirmation
+        // 5. Volume confirmation when requireVolumeSurge is true
 
         guard current.totalRange > 0 else { return nil }
         let bodyPercent = current.bodyPercent
@@ -233,22 +292,25 @@ class PatternRecognizer {
         let bearishCount = recentTrend.filter { $0.isBearish }.count
         let priorLow = recentTrend.map(\.low).min() ?? current.low
         let isDowntrend = bearishCount >= 2 || (bearishCount >= 1 && current.low <= priorLow)
+        let hasVolumeSurge = avgVolume > 0 && current.volume >= Int(Double(avgVolume) * volumeFactorThreshold)
 
         guard bodyPercent < StrategySpec.smallBodyMaxPercent,
               lowerShadowRatio >= StrategySpec.shadowToBodyRatio,
               upperShadowRatio <= StrategySpec.oppositeShadowMaxPercent,
               isDowntrend,
-              current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
+              (!requireVolumeSurge || hasVolumeSurge) else {
             return nil
         }
 
         let strength = calculateStrength(
             bodyPercent: bodyPercent,
             shadowRatio: lowerShadowRatio,
-            volumeRatio: Double(current.volume) / Double(avgVolume)
+            volumeRatio: avgVolume > 0 ? Double(current.volume) / Double(avgVolume) : 0
         )
 
-        let signal: CandlestickPattern.PatternSignal = strength >= 0.8 ? .strong : strength >= 0.6 ? .moderate : .weak
+        let signal: CandlestickPattern.PatternSignal = hasVolumeSurge
+            ? (strength >= 0.8 ? .strong : .moderate)
+            : .moderate
 
         return CandlestickPattern(
             type: .hammer,
@@ -260,13 +322,18 @@ class PatternRecognizer {
     }
 
     // MARK: - Hanging Man Detection
-    private func detectHangingMan(current: Candle, previous: [Candle], avgVolume: Int) -> CandlestickPattern? {
+    private func detectHangingMan(
+        current: Candle,
+        previous: [Candle],
+        avgVolume: Int,
+        requireVolumeSurge: Bool
+    ) -> CandlestickPattern? {
         // Hanging Man criteria (similar to Hammer but after uptrend):
         // 1. Small body (< 30% of total range)
         // 2. Long lower shadow (> 2x body size)
         // 3. Little to no upper shadow
         // 4. Appears after uptrend (key difference from Hammer)
-        // 5. Volume confirmation
+        // 5. Volume confirmation when requireVolumeSurge is true
 
         guard current.totalRange > 0 else { return nil }
         let bodyPercent = current.bodyPercent
@@ -279,22 +346,25 @@ class PatternRecognizer {
         let bullishCount = recentTrend.filter { $0.isBullish }.count
         let priorHigh = recentTrend.map(\.high).max() ?? current.high
         let isUptrend = bullishCount >= 2 || (bullishCount >= 1 && current.high >= priorHigh)
+        let hasVolumeSurge = avgVolume > 0 && current.volume >= Int(Double(avgVolume) * volumeFactorThreshold)
 
         guard bodyPercent < StrategySpec.smallBodyMaxPercent,
               lowerShadowRatio >= StrategySpec.shadowToBodyRatio,
               upperShadowRatio <= StrategySpec.oppositeShadowMaxPercent,
               isUptrend,
-              current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
+              (!requireVolumeSurge || hasVolumeSurge) else {
             return nil
         }
 
         let strength = calculateStrength(
             bodyPercent: bodyPercent,
             shadowRatio: lowerShadowRatio,
-            volumeRatio: Double(current.volume) / Double(avgVolume)
+            volumeRatio: avgVolume > 0 ? Double(current.volume) / Double(avgVolume) : 0
         )
 
-        let signal: CandlestickPattern.PatternSignal = strength >= 0.8 ? .strong : strength >= 0.6 ? .moderate : .weak
+        let signal: CandlestickPattern.PatternSignal = hasVolumeSurge
+            ? (strength >= 0.8 ? .strong : .moderate)
+            : .moderate
 
         return CandlestickPattern(
             type: .hangingMan,
@@ -312,13 +382,18 @@ class PatternRecognizer {
     //   2. Current candle bearish.
     //   3. Current body fully engulfs prior body (current.open > prior.close
     //      AND current.close < prior.open).
-    //   4. Volume confirmation (≥200% of 30-period avg per ToS).
+    //   4. Volume confirmation (≥200% of 30-period avg per ToS) when requireVolumeSurge is true.
     //
     // Earlier code added `current.bodyPercent >= 0.4` to reject "small-body
     // fakes." The doc doesn't have that rule — it was a bolt-on heuristic. Per
     // memory/feedback_catch_drift_always.md we don't add criteria the doc
     // doesn't enforce. Drift fix 2026-05-14.
-    private func detectBearishEngulfing(current: Candle, previous: [Candle], avgVolume: Int) -> CandlestickPattern? {
+    private func detectBearishEngulfing(
+        current: Candle,
+        previous: [Candle],
+        avgVolume: Int,
+        requireVolumeSurge: Bool
+    ) -> CandlestickPattern? {
         guard let prior = previous.last else { return nil }
         // Continuous intraday 1m/5m bars normally open at `current.open == prior.close`
         // (zero overnight-style gap). Requiring strict `>` rejected ~85% of real
@@ -326,12 +401,13 @@ class PatternRecognizer {
         // (`-0.01`) while enforcing `current.close < prior.open` and strictly
         // larger body size.
         let openTolerance = max(prior.close * 0.0003, 0.01)
+        let hasVolumeSurge = avgVolume > 0 && current.volume >= Int(Double(avgVolume) * volumeFactorThreshold)
         guard prior.isBullish,
               current.isBearish,
               current.open >= prior.close - openTolerance,
               current.close < prior.open,
               current.bodySize > prior.bodySize,
-              current.volume >= Int(Double(avgVolume) * volumeFactorThreshold) else {
+              (!requireVolumeSurge || hasVolumeSurge) else {
             return nil
         }
 
@@ -341,7 +417,9 @@ class PatternRecognizer {
         let volumeScore = min(Double(current.volume) / Double(max(avgVolume, 1)) / volumeFactorThreshold, 1.0)
         let strength = wrapMultiple * 0.55 + volumeScore * 0.45
 
-        let signal: CandlestickPattern.PatternSignal = strength >= 0.75 ? .strong : strength >= 0.55 ? .moderate : .weak
+        let signal: CandlestickPattern.PatternSignal = hasVolumeSurge
+            ? (strength >= 0.75 ? .strong : .moderate)
+            : .moderate
 
         return CandlestickPattern(
             type: .bearishEngulfing,

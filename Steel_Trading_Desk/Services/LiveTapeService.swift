@@ -36,6 +36,7 @@ final class LiveTapeService: ObservableObject {
         let vxxBid: Double
         let vxxAsk: Double
         let vxxCandles: [Candle]      // today's 1m bars from the provider
+        let vixCandles: [Candle]      // today's $VIX 1m bars for intraday ratio & divergence chart
         let timestamp: Date
 
         // Bid/ask moves on essentially every real quote tick, unlike the
@@ -53,7 +54,7 @@ final class LiveTapeService: ObservableObject {
 
     private static let enabledKey = "liveTape.enabled"
     private static let entryKey = "lastMarketDataEntry"
-    private static let pollInterval: TimeInterval = 30
+    private static let pollInterval: TimeInterval = 10
     private static let liveAlertCooldown: TimeInterval = 15 * 60
     // One bad tick is noise (a dropped packet, a momentary Schwab hiccup);
     // two in a row (~60s) is a real outage worth waking someone up for.
@@ -146,6 +147,7 @@ final class LiveTapeService: ObservableObject {
                 vxxBid: vxx.bid,
                 vxxAsk: vxx.ask,
                 vxxCandles: vxx.recentCandles,
+                vixCandles: vix.recentCandles,
                 timestamp: Date()
             )
             lastTickAt = Date()

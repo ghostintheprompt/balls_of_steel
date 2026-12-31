@@ -913,13 +913,15 @@ private struct VXXStrategyState {
         guard let entry else { return "—" }
         if entry.instrument != .vxx { return "Switch to VXX" }
         let passes = entry.ratio >= StrategySpec.minimumRatioForEntry
+        let divSuffix: String = {
+            guard let snap = liveSnapshot, snap.isDiverging else { return "" }
+            let lead = snap.divergencePoints > 0 ? "VXX" : "VIX"
+            return " · \(lead) \(String(format: "%+.1f", snap.divergencePoints))pp"
+        }()
         if !passes {
-            return "\(String(format: "%.2f", entry.ratio)) · need ≥\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))"
+            return "\(String(format: "%.2f", entry.ratio)) · need ≥\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))\(divSuffix)"
         }
-        if vixLeadingVxx, let snap = liveSnapshot {
-            return "\(String(format: "%.2f", entry.ratio)) · \(entry.ratioTier) · VIX \(String(format: "%+.1f", snap.divergencePoints))pp"
-        }
-        return "\(String(format: "%.2f", entry.ratio)) · \(entry.ratioTier)"
+        return "\(String(format: "%.2f", entry.ratio)) · \(entry.ratioTier)\(divSuffix)"
     }
 
     var levelDetail: String {
@@ -1515,6 +1517,8 @@ private struct TickerStripView: View {
     @ObservedObject var marketPulse: MarketPulse
     @ObservedObject private var liveTape = LiveTapeService.shared
     @State private var schwabCredentialRevision = 0
+    @State private var now = Date()
+    private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -1546,6 +1550,7 @@ private struct TickerStripView: View {
         .onReceive(NotificationCenter.default.publisher(for: .schwabCredentialsChanged)) { _ in
             schwabCredentialRevision += 1
         }
+        .onReceive(clockTimer) { now = $0 }
     }
 
     // The one thing this whole app exists to catch (a dropped live feed) was
@@ -1576,7 +1581,7 @@ private struct TickerStripView: View {
         _ = schwabCredentialRevision
         if liveTape.isLive {
             if let last = liveTape.lastTickAt {
-                return "LIVE · \(Int(Date().timeIntervalSince(last)))s"
+                return "LIVE · \(max(0, Int(now.timeIntervalSince(last))))s"
             }
             return "LIVE"
         }
@@ -1795,11 +1800,11 @@ private struct LeftRailView: View {
 
             railSection("ORDER OF ATTACK", trailing: orderOfAttackUpdatedText)
             VStack(spacing: 1) {
-                gateRow(1, "VOLUME", state.volumeDetail, status: state.volumeStatus)
-                gateRow(2, "WINDOW", state.windowDetail, status: state.windowStatus)
-                gateRow(3, "VXX/VIX", state.ratioDetail, status: state.ratioStatus)
-                gateRow(4, "VWAP / LEVEL", state.levelDetail, status: state.levelStatus)
-                gateRow(5, "PATTERN", state.patternDetail, status: state.patternStatus)
+                gateRow(1, "VOLUME", state.volumeDetail, status: state.volumeStatus, isBlocker: state.firstFailingGateIndex == 1)
+                gateRow(2, "WINDOW", state.windowDetail, status: state.windowStatus, isBlocker: state.firstFailingGateIndex == 2)
+                gateRow(3, "VXX/VIX", state.ratioDetail, status: state.ratioStatus, isBlocker: state.firstFailingGateIndex == 3)
+                gateRow(4, "VWAP / LEVEL", state.levelDetail, status: state.levelStatus, isBlocker: state.firstFailingGateIndex == 4)
+                gateRow(5, "PATTERN", state.patternDetail, status: state.patternStatus, isBlocker: state.firstFailingGateIndex == 5)
             }
             .padding(.bottom, 14)
 
@@ -1937,54 +1942,80 @@ private struct LeftRailView: View {
         )
     }
 
-    private func gateRow(_ index: Int, _ title: String, _ detail: String, status: GateStatus) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+    private func gateRow(_ index: Int, _ title: String, _ detail: String, status: GateStatus, isBlocker: Bool = false) -> some View {
+        let barColor: Color = isBlocker ? DesignSystem.amber : status.color
+        let titleColor: Color = status == .pass ? DesignSystem.long : (isBlocker ? DesignSystem.amber : (status == .fail ? DesignSystem.short : DesignSystem.text2))
+        let detailColor: Color = status == .pass ? DesignSystem.text : (isBlocker ? DesignSystem.text : DesignSystem.text2)
+
+        return HStack(alignment: .center, spacing: 8) {
+            Rectangle()
+                .fill(barColor)
+                .frame(width: isBlocker ? 4 : 3)
+
             Text(String(format: "%02d", index))
                 .font(DesignSystem.Typography.labelFont)
-                .foregroundColor(DesignSystem.muted)
+                .foregroundColor(isBlocker ? DesignSystem.amber : DesignSystem.muted)
                 .frame(width: 22, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(DesignSystem.Typography.labelFont)
-                    .tracking(1.2)
-                    .foregroundColor(status == .pass ? DesignSystem.long : (status == .fail ? DesignSystem.short : DesignSystem.text2))
+                    .tracking(1.1)
+                    .foregroundColor(titleColor)
                 Text(detail)
-                    .font(.system(size: 10, weight: .regular, design: .default))
-                    .foregroundColor(DesignSystem.muted)
+                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(detailColor)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
 
-            statusGlyph(for: status)
+            gateStatusBadge(status: status, isBlocker: isBlocker)
         }
-        .padding(.horizontal, 12)
+        .padding(.trailing, 10)
         .padding(.vertical, 8)
-        .background(blockerHighlight(status))
+        .background(blockerHighlight(status, isBlocker: isBlocker))
+        .overlay(
+            Rectangle().fill(DesignSystem.hairline).frame(height: 1),
+            alignment: .bottom
+        )
     }
 
     @ViewBuilder
-    private func statusGlyph(for status: GateStatus) -> some View {
+    private func gateStatusBadge(status: GateStatus, isBlocker: Bool) -> some View {
         switch status {
         case .pass:
-            Image(systemName: "checkmark")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(DesignSystem.long)
+            Text("PASS")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundColor(.black)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(DesignSystem.long)
         case .fail:
-            Image(systemName: "xmark")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(DesignSystem.short)
+            Text(isBlocker ? "BLOCK" : "NO")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundColor(isBlocker ? .black : DesignSystem.short)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(isBlocker ? DesignSystem.amber : DesignSystem.short.opacity(0.16))
+                .overlay(
+                    Rectangle().stroke(isBlocker ? Color.clear : DesignSystem.short.opacity(0.5), lineWidth: 1)
+                )
         case .locked:
-            Rectangle()
-                .fill(DesignSystem.faint)
-                .frame(width: 10, height: 2)
+            Text("—")
+                .font(DesignSystem.Typography.labelFont)
+                .foregroundColor(DesignSystem.faint)
         }
     }
 
-    private func blockerHighlight(_ status: GateStatus) -> Color {
-        status == .fail ? DesignSystem.short.opacity(0.06) : Color.clear
+    private func blockerHighlight(_ status: GateStatus, isBlocker: Bool) -> Color {
+        if isBlocker { return DesignSystem.amber.opacity(0.08) }
+        if status == .pass { return DesignSystem.long.opacity(0.04) }
+        if status == .fail { return DesignSystem.short.opacity(0.05) }
+        return Color.clear
     }
 
     private var sessionClockBlock: some View {
@@ -2127,7 +2158,9 @@ private struct ChartCenterView: View {
     @State private var showVWAP = true
     @State private var showSMA20 = true
     @State private var showSMA50 = true
+    @State private var showPatterns = true
     @State private var showVolume = true
+    @State private var showRatio = true
 
     // 1D deliberately excluded: LiveTapeService only carries today's 1-minute
     // bars (LiveSnapshot.vxxCandles), never multi-day daily candles, so a
@@ -2148,8 +2181,16 @@ private struct ChartCenterView: View {
             if showVolume, let series = currentSeries, !series.candles.isEmpty {
                 PhoneVolumePanel(series: series)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .frame(height: 120)
+                    .padding(.vertical, 6)
+                    .frame(height: 108)
+                    .background(DesignSystem.bg1)
+                    .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .top)
+            }
+            if showRatio, let series = currentSeries, !series.candles.isEmpty {
+                RatioDivergencePanel(series: series, snapshot: liveTape.lastSnapshot)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .frame(height: 104)
                     .background(DesignSystem.bg1)
                     .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .top)
             }
@@ -2170,10 +2211,12 @@ private struct ChartCenterView: View {
 
                 Rectangle().fill(DesignSystem.hairline).frame(width: 1, height: 14)
 
-                overlayToggle(isCompact ? "VWAP" : "VWAP", isOn: $showVWAP)
+                overlayToggle("VWAP", isOn: $showVWAP)
                 overlayToggle(isCompact ? "20" : "SMA20", isOn: $showSMA20)
                 overlayToggle(isCompact ? "50" : "SMA50", isOn: $showSMA50)
+                overlayToggle("PAT", isOn: $showPatterns)
                 overlayToggle("VOL", isOn: $showVolume)
+                overlayToggle("RATIO", isOn: $showRatio)
 
                 Spacer(minLength: 6)
 
@@ -2250,7 +2293,7 @@ private struct ChartCenterView: View {
                 series: series,
                 showAxisLabels: true,
                 windowStripeOpacity: 0.10,
-                showPatternMarkers: true,
+                showPatternMarkers: showPatterns,
                 showVWAP: showVWAP,
                 showSMA20: showSMA20,
                 showSMA50: showSMA50
@@ -2265,7 +2308,12 @@ private struct ChartCenterView: View {
         let bars = liveTape.lastSnapshot?.vxxCandles ?? []
         guard AppConfig.Schwab.hasOAuthTokens, !bars.isEmpty else { return nil }
         let bucket = Self.timeframeBuckets[selectedTimeframe] ?? 300
-        return PhoneChartSeries.build(from: bars, bucketSeconds: bucket)
+        return PhoneChartSeries.build(
+            from: bars,
+            vixRaw: liveTape.lastSnapshot?.vixCandles ?? [],
+            fallbackVix: liveTape.lastSnapshot?.vixPrice ?? 0,
+            bucketSeconds: bucket
+        )
     }
 
     private var chartFooter: some View {
@@ -3114,21 +3162,31 @@ private struct PhoneTickerStrip: View {
 
 private struct PhoneChartSeries {
     let candles: [Candle]
+    let bucketSeconds: TimeInterval
     let vwap: [(Date, Double)]
     let sma20: [(Date, Double)]
     let sma50: [(Date, Double)]
+    let ratioPoints: [(Date, Double)]
     let priceLow: Double
     let priceHigh: Double
     let tradingWindows: [(start: Date, end: Date, label: String)]
-    let avgVolume: Double  // 30-period (or shorter if fewer bars) — for 200% threshold
+    let avgVolume: Double  // 30-period prior-bar average — for 200% threshold
     let patterns: [(candle: Candle, pattern: CandlestickPattern)]
 
-    static func build(from raw: [Candle], bucketSeconds: TimeInterval) -> PhoneChartSeries {
+    static func build(
+        from raw: [Candle],
+        vixRaw: [Candle] = [],
+        fallbackVix: Double = 0,
+        bucketSeconds: TimeInterval
+    ) -> PhoneChartSeries {
         let bars = bucketSeconds > 60 ? raw.aggregated(bucketSeconds: bucketSeconds) : raw
         let candles = Array(bars.suffix(160))  // hard cap so the chart stays readable
         let vwap = runningVWAP(candles)
         let sma20 = sma(candles, period: 20)
         let sma50 = sma(candles, period: 50)
+
+        let vixBars = bucketSeconds > 60 ? vixRaw.aggregated(bucketSeconds: bucketSeconds) : vixRaw
+        let ratioPoints = buildRatioSeries(vxxCandles: candles, vixCandles: vixBars, fallbackVix: fallbackVix)
 
         let allLows = candles.map(\.low)
         let allHighs = candles.map(\.high)
@@ -3152,26 +3210,64 @@ private struct PhoneChartSeries {
             .filter { w in w.end >= firstTime && w.start <= lastTime }
             .map { w in (start: max(w.start, firstTime), end: min(w.end, lastTime), label: w.label) }
 
-        // 30-period rolling volume average for the 200% threshold on the volume panel.
-        let recent = Array(candles.suffix(30))
-        let avgVol = recent.isEmpty ? 0 : Double(recent.reduce(0) { $0 + $1.volume }) / Double(recent.count)
+        // 30-period rolling volume average of PRIOR completed bars (matches
+        // LiveTapeService.volumePercent so the forming bar doesn't dilute its
+        // own baseline right after open or bar rollover).
+        let priorBars = Array(candles.dropLast().suffix(30))
+        let baselinePool = priorBars.isEmpty ? candles : priorBars
+        let avgVol = baselinePool.isEmpty ? 0 : Double(baselinePool.reduce(0) { $0 + $1.volume }) / Double(baselinePool.count)
 
         // Pattern hits across the whole visible series — Shooting Star / Doji /
         // Hammer / Hanging Man / Bearish Engulfing per the ToS strategy doc.
+        // Uses requireVolumeSurge: false so every candle shape shows on the
+        // chart just like ThinkOrSwim (volume-confirmed hits render `.strong`).
         let recognizer = PatternRecognizer()
-        let patterns = recognizer.detectPatternsAcrossSeries(candles: candles, averageVolume: Int(avgVol))
+        let patterns = recognizer.detectPatternsAcrossSeries(
+            candles: candles,
+            averageVolume: Int(avgVol),
+            requireVolumeSurge: false
+        )
 
         return PhoneChartSeries(
             candles: candles,
+            bucketSeconds: max(bucketSeconds, 60),
             vwap: vwap,
             sma20: sma20,
             sma50: sma50,
+            ratioPoints: ratioPoints,
             priceLow: low - pad,
             priceHigh: high + pad,
             tradingWindows: windows,
             avgVolume: avgVol,
             patterns: patterns
         )
+    }
+
+    /// Pairs each visible VXX bar with the matching (or nearest prior) $VIX bar
+    /// to plot the ThinkOrSwim-style intraday VXX/VIX ratio curve.
+    private static func buildRatioSeries(
+        vxxCandles: [Candle],
+        vixCandles: [Candle],
+        fallbackVix: Double
+    ) -> [(Date, Double)] {
+        guard !vxxCandles.isEmpty else { return [] }
+        let sortedVix = vixCandles.sorted { $0.timestamp < $1.timestamp }
+        var vixIdx = 0
+        var lastKnownVix: Double = sortedVix.first?.close ?? fallbackVix
+        var out: [(Date, Double)] = []
+        for c in vxxCandles {
+            while vixIdx < sortedVix.count && sortedVix[vixIdx].timestamp <= c.timestamp {
+                if sortedVix[vixIdx].close > 0 {
+                    lastKnownVix = sortedVix[vixIdx].close
+                }
+                vixIdx += 1
+            }
+            let denom = lastKnownVix > 0 ? lastKnownVix : fallbackVix
+            if denom > 0 {
+                out.append((c.timestamp, c.close / denom))
+            }
+        }
+        return out
     }
 
     /// The 3 ToS windows expressed as absolute Date ranges in the reference date's
@@ -3435,45 +3531,48 @@ private struct PhoneCandleChart: View {
     }
 }
 
-// Small pattern annotation chip. Color + shape encode the trading bias; the
-// short code keeps it readable when several land in a row.
+// High-contrast pattern annotation pill matching ThinkOrSwim candlestick studies.
+// Volume-confirmed (.strong) hits render with a solid accent fill; shape-only
+// hits render with a crisp dark fill + colored border so both are immediately
+// readable on the chart without losing volume-confirmation distinction.
 private struct PatternMarker: View {
     let pattern: CandlestickPattern
 
-    var body: some View {
-        VStack(spacing: 1) {
-            shape
-                .fill(color)
-                .frame(width: 8, height: 6)
-            Text(pattern.type.shortCode)
-                .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                .foregroundColor(color)
-        }
-        .padding(.horizontal, 2)
+    private var isVolumeConfirmed: Bool {
+        pattern.signal == .strong
     }
 
-    private var shape: AnyShape {
-        // `Triangle` (defined alongside the ratio band) has its tip at the
-        // bottom-center → that's a down-pointing triangle. Bearish triggers use
-        // it as-is; bullish flips it 180° to point up under the candle.
+    var body: some View {
+        HStack(spacing: 2) {
+            Text(glyph)
+                .font(.system(size: 8, weight: .bold))
+            Text(pattern.type.shortCode)
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+        }
+        .foregroundColor(isVolumeConfirmed ? .black : color)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1.5)
+        .background(isVolumeConfirmed ? color : DesignSystem.bg.opacity(0.92))
+        .overlay(
+            RoundedRectangle(cornerRadius: 2)
+                .stroke(color, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 2))
+    }
+
+    private var glyph: String {
         switch pattern.type.tradingBias {
-        case .bearish: return AnyShape(Triangle())
-        case .bullish: return AnyShape(Triangle().rotation(.degrees(180)))
-        case .neutral: return AnyShape(Circle())
+        case .bearish: return "▼"
+        case .bullish: return "▲"
+        case .neutral: return "◆"
         }
     }
 
     private var color: Color {
-        let base: Color
         switch pattern.type.tradingBias {
-        case .bearish: base = DesignSystem.amber
-        case .bullish: base = DesignSystem.steel
-        case .neutral: base = DesignSystem.amber.opacity(0.7)
-        }
-        switch pattern.signal {
-        case .strong:   return base
-        case .moderate: return base.opacity(0.75)
-        case .weak:     return base.opacity(0.5)
+        case .bearish: return DesignSystem.short
+        case .bullish: return DesignSystem.long
+        case .neutral: return DesignSystem.amber
         }
     }
 }
@@ -3799,38 +3898,59 @@ private struct PhoneVolumePanel: View {
         return Double(last.volume) / series.avgVolume * 100
     }
 
+    private var lastVolumeText: String {
+        guard let v = series.candles.last?.volume, v > 0 else { return "—" }
+        if v >= 1_000_000 { return String(format: "%.2fM", Double(v) / 1_000_000) }
+        if v >= 1_000 { return String(format: "%.1fK", Double(v) / 1_000) }
+        return "\(v)"
+    }
+
+    private var yMax: Double {
+        let maxBar = Double(series.candles.map(\.volume).max() ?? 0)
+        let threshold = series.avgVolume * 2
+        return max(maxBar, threshold, 1) * 1.12
+    }
+
     var body: some View {
+        let halfWidth = series.bucketSeconds * 0.36
+
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("VOLUME")
                     .font(DesignSystem.Typography.labelFont)
                     .tracking(1.6)
                     .foregroundColor(DesignSystem.amber)
+                Text(lastVolumeText)
+                    .font(DesignSystem.Typography.labelFont)
+                    .foregroundColor(DesignSystem.muted)
                 Spacer()
                 Text(String(format: "%.0f%%", lastPercent))
                     .font(DesignSystem.Typography.settingsValueFont)
                     .foregroundColor(lastPercent >= 200 ? DesignSystem.amber : DesignSystem.muted)
             }
 
-            // Bold, uncluttered: no dashed reference line or small-print
-            // label to decode -- a bar at or past 2x average simply lights
-            // up amber instead of its normal bullish/bearish tint, so a
-            // real spike reads at a glance. Kept the axis block and full-
-            // strength colors identical to the last known-working version;
-            // only the RuleMark/label and the color function actually
-            // changed, since a wider guess (hidden Y axis, opacity, an
-            // explicit chartXScale) broke bar rendering entirely twice in a
-            // row rather than just changing how it looked.
+            // Use explicit xStart/xEnd RectangleMark sized to 72% of the active
+            // timeframe bucket instead of BarMark(.ratio) on a continuous Date
+            // axis: BarMark(.ratio) without an explicit Calendar.Component unit
+            // collapses or drops bars when only a few intraday candles exist.
             Chart {
-                ForEach(series.candles) { c in
-                    BarMark(
-                        x: .value("Time", c.timestamp),
-                        y: .value("Volume", c.volume),
-                        width: .ratio(0.8)
+                ForEach(series.candles, id: \.timestamp) { c in
+                    RectangleMark(
+                        xStart: .value("Start", c.timestamp.addingTimeInterval(-halfWidth)),
+                        xEnd: .value("End", c.timestamp.addingTimeInterval(halfWidth)),
+                        yStart: .value("Zero", 0),
+                        yEnd: .value("Volume", c.volume)
                     )
                     .foregroundStyle(barColor(for: c))
                 }
+
+                if series.avgVolume > 0 {
+                    RuleMark(y: .value("200% Avg", series.avgVolume * 2))
+                        .foregroundStyle(DesignSystem.amber.opacity(0.65))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                }
             }
+            .chartYScale(domain: 0...yMax)
             .chartXAxis(.hidden)
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { _ in
@@ -3851,6 +3971,130 @@ private struct PhoneVolumePanel: View {
             return DesignSystem.amber
         }
         return candle.isBullish ? DesignSystem.long : DesignSystem.short
+    }
+}
+
+// MARK: VXX / VIX Ratio & Divergence Panel (ThinkOrSwim-style lower study)
+//
+// Plots the live intraday VXX/VIX ratio in cyan alongside the 1.45 entry floor
+// and 1.60 premium fade threshold, plus the live VXX vs VIX % divergence badge
+// right in the header so fade expansion reads at a glance without hunting in
+// RAW READ.
+
+private struct RatioDivergencePanel: View {
+    let series: PhoneChartSeries
+    let snapshot: LiveTapeService.LiveSnapshot?
+
+    private var currentRatio: Double {
+        if let r = snapshot?.ratio, r > 0 { return r }
+        return series.ratioPoints.last?.1 ?? 0
+    }
+
+    private var ratioTierLabel: String {
+        StrategySpec.tier(forRatio: currentRatio).label.uppercased()
+    }
+
+    private var ratioAccent: Color {
+        if currentRatio >= 1.60 { return DesignSystem.long }
+        if currentRatio >= 1.45 { return DesignSystem.amber }
+        return DesignSystem.short
+    }
+
+    private var yDomain: ClosedRange<Double> {
+        let values = series.ratioPoints.map(\.1)
+        let dataMin = values.min() ?? currentRatio
+        let dataMax = values.max() ?? currentRatio
+        let lo = max(0.5, min(dataMin - 0.03, 1.42))
+        let hi = max(dataMax + 0.03, 1.64)
+        return lo...hi
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Text("VXX / VIX")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.6)
+                    .foregroundColor(DesignSystem.vwap)
+
+                Text(currentRatio > 0 ? String(format: "%.3f", currentRatio) : "—")
+                    .font(DesignSystem.Typography.captionFont)
+                    .foregroundColor(ratioAccent)
+
+                Text(ratioTierLabel)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(ratioAccent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(ratioAccent.opacity(0.14))
+
+                Spacer(minLength: 6)
+
+                if let snap = snapshot {
+                    divergenceBadge(snap)
+                }
+            }
+
+            Chart {
+                // Premium fade zone (>= 1.60) subtle green band — matches ToS AddCloud
+                if let first = series.ratioPoints.first?.0, let last = series.ratioPoints.last?.0, first < last {
+                    RectangleMark(
+                        xStart: .value("Start", first),
+                        xEnd: .value("End", last),
+                        yStart: .value("Premium", 1.60),
+                        yEnd: .value("Top", yDomain.upperBound)
+                    )
+                    .foregroundStyle(DesignSystem.long.opacity(0.10))
+                }
+
+                RuleMark(y: .value("1.45 Min", 1.45))
+                    .foregroundStyle(DesignSystem.amber.opacity(0.65))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                RuleMark(y: .value("1.60 Premium", 1.60))
+                    .foregroundStyle(DesignSystem.long.opacity(0.75))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                ForEach(series.ratioPoints, id: \.0) { point in
+                    LineMark(
+                        x: .value("Time", point.0),
+                        y: .value("Ratio", point.1)
+                    )
+                    .foregroundStyle(DesignSystem.vwap)
+                    .lineStyle(StrokeStyle(lineWidth: 1.6))
+                }
+            }
+            .chartYScale(domain: yDomain)
+            .chartXAxis(.hidden)
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                    AxisGridLine().foregroundStyle(DesignSystem.hairline.opacity(0.4))
+                    AxisValueLabel()
+                        .font(DesignSystem.Typography.labelFont)
+                        .foregroundStyle(DesignSystem.muted)
+                }
+            }
+            .chartPlotStyle { plot in
+                plot.background(DesignSystem.bg)
+            }
+        }
+    }
+
+    private func divergenceBadge(_ snap: LiveTapeService.LiveSnapshot) -> some View {
+        let div = snap.divergencePoints
+        let accent: Color = !snap.isDiverging ? DesignSystem.steel : (div > 0 ? DesignSystem.amber : DesignSystem.short)
+        let label: String = !snap.isDiverging ? "TRACK" : (div > 0 ? "VXX OUT" : "VIX OUT")
+        return HStack(spacing: 6) {
+            Text(String(format: "VXX %+.1f%% · VIX %+.1f%%", snap.vxxPctChange, snap.vixPctChange))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundColor(DesignSystem.text2)
+            Text(String(format: "%@ %+.1fpp", label, div))
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundColor(snap.isDiverging ? .black : DesignSystem.text)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(accent)
+        }
     }
 }
 

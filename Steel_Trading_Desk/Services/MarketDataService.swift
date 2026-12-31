@@ -18,6 +18,15 @@ class MarketDataService: ObservableObject {
     // Publishers for real-time data
     private var marketDataSubjects: [String: CurrentValueSubject<MarketData?, Never>] = [:]
     
+    /// Observes manual data entries for `symbol` without spawning a duplicate
+    /// Schwab REST polling loop (LiveTapeService owns the live Schwab feed).
+    func observeManualData(symbol: String) -> AnyPublisher<MarketData?, Never> {
+        if marketDataSubjects[symbol] == nil {
+            marketDataSubjects[symbol] = CurrentValueSubject(nil)
+        }
+        return marketDataSubjects[symbol]?.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()
+    }
+
     func subscribeToMarketData(symbol: String) -> AnyPublisher<MarketData?, Never> {
         if marketDataSubjects[symbol] == nil {
             marketDataSubjects[symbol] = CurrentValueSubject(nil)
