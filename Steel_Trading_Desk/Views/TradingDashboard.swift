@@ -62,6 +62,9 @@ struct TradingDashboard: View {
             .toolbar {
                 #if os(macOS)
                 ToolbarItem(placement: .primaryAction) {
+                    DeskSnapshotButton()
+                }
+                ToolbarItem(placement: .primaryAction) {
                     RecordingControlView()
                 }
                 #endif
@@ -303,6 +306,55 @@ private struct RecordingControlView: View {
             return String(format: "%.2f GB", mb / 1024)
         }
         return String(format: "%.0f MB", mb)
+    }
+}
+
+private struct DeskSnapshotButton: View {
+    @State private var lastSavedURL: URL?
+    @State private var showSavedToast = false
+    @State private var toastTask: Task<Void, Never>?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if showSavedToast, let saved = lastSavedURL {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([saved])
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundColor(DesignSystem.long)
+                        Text("SNAP SAVED")
+                            .font(DesignSystem.Typography.labelFont)
+                            .tracking(0.6)
+                            .foregroundColor(DesignSystem.text)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(saved.lastPathComponent) — saved to ~/Pictures/Steel Trading Desk & copied to clipboard")
+                .transition(.opacity)
+            }
+
+            Button {
+                if let url = TradeEvidenceCapture.captureDeskSnapshot() {
+                    lastSavedURL = url
+                    toastTask?.cancel()
+                    showSavedToast = true
+                    toastTask = Task {
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        guard !Task.isCancelled else { return }
+                        showSavedToast = false
+                    }
+                }
+            } label: {
+                Image(systemName: "camera")
+                    .foregroundColor(DesignSystem.amber)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Screenshot desk to ~/Pictures/Steel Trading Desk (also copies to clipboard)")
+        }
+        .animation(.easeInOut(duration: 0.2), value: showSavedToast)
     }
 }
 #endif
@@ -1341,12 +1393,14 @@ private enum MacTerminalSheet: Identifiable {
     case tape
     case prompt
     case journal
+    case chain
 
     var id: String {
         switch self {
         case .tape: return "tape"
         case .prompt: return "prompt"
         case .journal: return "journal"
+        case .chain: return "chain"
         }
     }
 }
@@ -1390,7 +1444,7 @@ private struct MacTerminalView: View {
                     PromptCoachView()
                 }
                     #if os(macOS)
-                    .frame(minWidth: 640, minHeight: 720)
+                    .frame(minWidth: 820, idealWidth: 920, minHeight: 620, idealHeight: 680)
                     #endif
             case .journal:
                 ZStack {
@@ -1399,6 +1453,14 @@ private struct MacTerminalView: View {
                 }
                     #if os(macOS)
                     .frame(minWidth: 560, minHeight: 640)
+                    #endif
+            case .chain:
+                ZStack {
+                    DesignSystem.bg.ignoresSafeArea()
+                    VXXChainSheetView(entry: entry)
+                }
+                    #if os(macOS)
+                    .frame(minWidth: 820, idealWidth: 920, minHeight: 600, idealHeight: 680)
                     #endif
             }
         }
@@ -1444,7 +1506,8 @@ private struct MacTerminalView: View {
                         signalMonitor: signalMonitor,
                         onEditTape: { activeSheet = .tape },
                         onSecondRead: { activeSheet = .prompt },
-                        onOpenJournal: { activeSheet = .journal }
+                        onOpenJournal: { activeSheet = .journal },
+                        onOpenChain: { activeSheet = .chain }
                     )
                     .frame(width: metrics.rightRailWidth)
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -1473,7 +1536,8 @@ private struct MacTerminalView: View {
                 signalMonitor: signalMonitor,
                 onEditTape: { activeSheet = .tape },
                 onSecondRead: { activeSheet = .prompt },
-                onOpenJournal: { activeSheet = .journal }
+                onOpenJournal: { activeSheet = .journal },
+                onOpenChain: { activeSheet = .chain }
             )
             .frame(maxWidth: .infinity)
             .frame(height: 250)
@@ -2459,6 +2523,7 @@ private struct RightRailView: View {
     let onEditTape: () -> Void
     let onSecondRead: () -> Void
     let onOpenJournal: () -> Void
+    let onOpenChain: () -> Void
 
     @ObservedObject private var liveTape = LiveTapeService.shared
     @State private var suggestion: ContractSuggestion?
@@ -2479,6 +2544,8 @@ private struct RightRailView: View {
             secondReadSection
             railDivider
             tradeJournalSection
+            railDivider
+            vxxChainSection
             Spacer(minLength: 0)
         }
         .background(DesignSystem.bg1)
@@ -2949,6 +3016,31 @@ private struct RightRailView: View {
                     .font(DesignSystem.Typography.labelFont)
                     .tracking(1.0)
                     .foregroundColor(journal.entries.isEmpty ? DesignSystem.muted : DesignSystem.text2)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(DesignSystem.muted)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: VXX CHAIN
+    private var vxxChainSection: some View {
+        Button(action: onOpenChain) {
+            HStack {
+                Text("VXX CHAIN")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.6)
+                    .foregroundColor(DesignSystem.amber)
+                Spacer()
+                Text("PUTS")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.0)
+                    .foregroundColor(DesignSystem.muted)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(DesignSystem.muted)
@@ -5062,5 +5154,570 @@ private struct PhoneGateDetailSheet: View {
                 Tier(label: "WAITING",   range: "no clean signal",  color: DesignSystem.amber, active: !confirmed)
             ]
         }
+    }
+}
+
+// MARK: - VXX Options Chain Sheet
+//
+// Live Schwab VXX options chain viewer launched directly from the right rail
+// under SECOND READ and TRADE JOURNAL. Highlights OptionSelector's audited
+// fade-put pick and lets you copy a ready-to-paste ThinkOrSwim limit ticket
+// for the suggested contract or any row in the chain.
+
+private struct VXXChainSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    let entry: MarketDataEntry?
+
+    @State private var chain: OptionsChain?
+    @State private var suggestion: ContractSuggestion?
+    @State private var errorMessage: String?
+    @State private var sessionBanner: String?
+    @State private var isLoading = false
+    @State private var selectedSide: OptionType = .put
+    @State private var selectedExpiration: String = "ALL"
+    @State private var qualifiedOnly: Bool = false
+    @State private var copiedContractID: UUID?
+
+    private enum ContractFit {
+        case bestPick
+        case pass
+        case reject(String)
+    }
+
+    private func fit(for c: OptionContract) -> ContractFit {
+        if suggestion?.contract.strike == c.strike
+            && suggestion?.contract.expiration == c.expiration
+            && suggestion?.contract.type == c.type {
+            return .bestPick
+        }
+        let dte = OptionSelector.daysUntil(c.expiration, now: Date())
+        let spread = max(c.ask - c.bid, 0)
+        let mid = c.midPrice
+        let maxAllowedSpread = max(OptionSelector.gthMaxSpreadAbsolute, mid * OptionSelector.docFallbackMaxSpreadPercent)
+        let absDelta = abs(c.delta)
+
+        if dte < OptionSelector.docFallbackDTEMin || dte > OptionSelector.docFallbackDTEMax {
+            return .reject("DTE")
+        }
+        if c.ask <= 0 || c.ask * 100 > budget {
+            return .reject("BUDGET")
+        }
+        if mid <= 0 || spread > maxAllowedSpread {
+            return .reject("SPREAD")
+        }
+        if absDelta < OptionSelector.docFallbackDeltaMin || absDelta > OptionSelector.docFallbackDeltaMax {
+            return .reject("Δ OUT")
+        }
+        return .pass
+    }
+
+    private var budget: Double {
+        let ratio = entry?.ratio ?? 0
+        let tier = ratio >= StrategySpec.minimumRatioForEntry
+            ? StrategySpec.tier(forRatio: ratio)
+            : StrategySpec.tier(forRatio: StrategySpec.minimumRatioForEntry)
+        let mult = entry?.timeWindow.positionSizeMultiplier ?? 1.0
+        return max(Double(tier.maxPositionDollars) * max(mult, 0.25), 250)
+    }
+
+    private var activeContracts: [OptionContract] {
+        guard let chain else { return [] }
+        let raw = selectedSide == .put ? chain.puts : chain.calls
+        let byExp = selectedExpiration == "ALL"
+            ? raw
+            : raw.filter { Self.expKey($0.expiration) == selectedExpiration }
+        let filtered: [OptionContract]
+        if qualifiedOnly {
+            filtered = byExp.filter {
+                switch fit(for: $0) {
+                case .bestPick, .pass: return true
+                case .reject: return false
+                }
+            }
+        } else {
+            filtered = byExp
+        }
+        return filtered.sorted { lhs, rhs in
+            if lhs.expiration != rhs.expiration { return lhs.expiration < rhs.expiration }
+            return lhs.strike < rhs.strike
+        }
+    }
+
+    private var expirationKeys: [String] {
+        guard let chain else { return [] }
+        let raw = selectedSide == .put ? chain.puts : chain.calls
+        let uniqueDates = Array(Set(raw.map(\.expiration))).sorted()
+        return uniqueDates.map(Self.expKey)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+
+            if let sessionBanner {
+                HStack(spacing: 8) {
+                    Circle().fill(DesignSystem.amber).frame(width: 6, height: 6)
+                    Text(sessionBanner)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(DesignSystem.amber)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(DesignSystem.amber.opacity(0.08))
+                Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+            }
+
+            if let suggestion {
+                suggestedContractBar(suggestion)
+                Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+            }
+
+            filterBar
+            Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+
+            if isLoading && chain == nil {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("FETCHING LIVE SCHWAB VXX CHAIN...")
+                        .font(DesignSystem.Typography.labelFont)
+                        .tracking(1.2)
+                        .foregroundColor(DesignSystem.muted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let errorMessage, chain == nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("CHAIN UNAVAILABLE")
+                        .font(DesignSystem.Typography.labelFont)
+                        .tracking(1.4)
+                        .foregroundColor(DesignSystem.short)
+                    Text(errorMessage)
+                        .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                        .foregroundColor(DesignSystem.text2)
+                        .textSelection(.enabled)
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                tableHeader
+                Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(activeContracts) { contract in
+                            contractRow(contract)
+                            Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+                        }
+                    }
+                }
+            }
+        }
+        .background(DesignSystem.bg)
+        .task {
+            await loadChain()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text("VXX OPTIONS CHAIN")
+                .font(DesignSystem.Typography.labelFont)
+                .tracking(1.6)
+                .foregroundColor(DesignSystem.amber)
+
+            if let underlying = chain?.underlyingPrice, underlying > 0 {
+                Text(String(format: "VXX $%.2f", underlying))
+                    .font(DesignSystem.Typography.captionFont)
+                    .foregroundColor(DesignSystem.text)
+            }
+
+            if let chain {
+                Text("\(chain.puts.count) PUTS · \(chain.calls.count) CALLS")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundColor(DesignSystem.muted)
+            }
+
+            Spacer()
+
+            Button {
+                Task { await loadChain() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(isLoading ? "LOADING" : "REFRESH")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(0.8)
+                }
+                .foregroundColor(DesignSystem.text2)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(DesignSystem.bg)
+                .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isLoading)
+
+            #if os(macOS)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(DesignSystem.text2)
+                    .frame(width: 28, height: 28)
+                    .background(DesignSystem.bg)
+                    .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            #endif
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(DesignSystem.bg1)
+    }
+
+    private func suggestedContractBar(_ pick: ContractSuggestion) -> some View {
+        let isCopied = copiedContractID == pick.contract.id
+        return HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text("SUGGESTED FADE PUT")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(1.2)
+                        .foregroundColor(DesignSystem.amber)
+                    if pick.isDocFallback {
+                        Text("1-10D FALLBACK")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(DesignSystem.amber)
+                    }
+                }
+                Text(String(
+                    format: "$%.0f PUT (%@) · %dd · Δ %.2f · ASK $%.2f × %d = $%.0f",
+                    pick.contract.strike,
+                    pick.tosOptionSymbol,
+                    pick.daysToExpiration,
+                    pick.contract.delta,
+                    pick.contract.ask,
+                    pick.contractCount,
+                    pick.estimatedCost
+                ))
+                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                .foregroundColor(DesignSystem.text)
+
+                Text(String(
+                    format: "WHY THIS ONE: closest to 0.55 Δ (%.2f) · %.1f%% spread ($%.2f) · %dd DTE · fits $%.0f budget",
+                    abs(pick.contract.delta),
+                    pick.spreadPercent * 100,
+                    pick.spread,
+                    pick.daysToExpiration,
+                    budget
+                ))
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundColor(DesignSystem.text2)
+            }
+
+            Spacer()
+
+            Button {
+                copyTicket(pick.tosOrderTicket, contractID: pick.contract.id)
+            } label: {
+                Text(isCopied ? "COPIED TOS ORDER" : "COPY TOS ORDER")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(isCopied ? DesignSystem.long : DesignSystem.amber)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(pick.tosOrderTicket)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(DesignSystem.amber.opacity(0.06))
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                sideButton(.put, label: "PUTS (FADE)")
+                sideButton(.call, label: "CALLS")
+            }
+
+            Button {
+                qualifiedOnly.toggle()
+            } label: {
+                Text("QUALIFIED ONLY")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(qualifiedOnly ? .black : DesignSystem.long)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(qualifiedOnly ? DesignSystem.long : DesignSystem.bg)
+                    .overlay(Rectangle().stroke(qualifiedOnly ? Color.clear : DesignSystem.long.opacity(0.5), lineWidth: 1))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Rectangle().fill(DesignSystem.hairline).frame(width: 1, height: 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    expButton("ALL", label: "ALL EXP")
+                    ForEach(expirationKeys, id: \.self) { key in
+                        expButton(key, label: key)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Text("CLICK ANY ROW TO COPY TOS ORDER")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundColor(DesignSystem.faint)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(DesignSystem.bg1)
+    }
+
+    private func sideButton(_ side: OptionType, label: String) -> some View {
+        let active = selectedSide == side
+        return Button {
+            selectedSide = side
+            selectedExpiration = "ALL"
+        } label: {
+            Text(label)
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundColor(active ? .black : DesignSystem.text2)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(active ? DesignSystem.amber : DesignSystem.bg)
+                .overlay(Rectangle().stroke(active ? Color.clear : DesignSystem.hairline, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func expButton(_ key: String, label: String) -> some View {
+        let active = selectedExpiration == key
+        return Button {
+            selectedExpiration = key
+        } label: {
+            Text(label)
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundColor(active ? .black : DesignSystem.muted)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(active ? DesignSystem.vwap : DesignSystem.bg)
+                .overlay(Rectangle().stroke(active ? Color.clear : DesignSystem.hairline, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var tableHeader: some View {
+        HStack(spacing: 0) {
+            colHeader("STRIKE", width: 82, align: .leading)
+            colHeader("EXP", width: 92, align: .leading)
+            colHeader("BID", width: 70, align: .trailing)
+            colHeader("ASK", width: 70, align: .trailing)
+            colHeader("SPRD", width: 64, align: .trailing)
+            colHeader("DELTA", width: 70, align: .trailing)
+            colHeader("VOL", width: 72, align: .trailing)
+            colHeader("OI", width: 64, align: .trailing)
+            colHeader("IV", width: 54, align: .trailing)
+            colHeader("FIT", width: 78, align: .trailing)
+            Spacer(minLength: 8)
+            colHeader("TICKET", width: 82, align: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(DesignSystem.bg)
+    }
+
+    private func colHeader(_ title: String, width: CGFloat, align: Alignment) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .tracking(1.0)
+            .foregroundColor(DesignSystem.muted)
+            .frame(width: width, alignment: align)
+    }
+
+    private func contractRow(_ c: OptionContract) -> some View {
+        let isPick = suggestion?.contract.strike == c.strike
+            && suggestion?.contract.expiration == c.expiration
+            && suggestion?.contract.type == c.type
+        let isCopied = copiedContractID == c.id
+        let dte = OptionSelector.daysUntil(c.expiration, now: Date())
+        let spread = max(c.ask - c.bid, 0)
+        let spreadPct = c.ask > 0 ? (spread / c.ask) * 100 : 0
+        let count = c.ask > 0 ? max(1, Int(floor(budget / (c.ask * 100)))) : 1
+        let tempSuggestion = ContractSuggestion(
+            contract: c,
+            contractCount: count,
+            estimatedCost: c.ask * 100 * Double(count),
+            spread: spread,
+            spreadPercent: spreadPct,
+            daysToExpiration: dte,
+            isDocFallback: false
+        )
+
+        return Button {
+            copyTicket(tempSuggestion.tosOrderTicket, contractID: c.id)
+        } label: {
+            HStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    if isPick {
+                        Rectangle().fill(DesignSystem.amber).frame(width: 3, height: 14)
+                    }
+                    Text(String(format: "$%.1f", c.strike))
+                        .foregroundColor(isPick ? DesignSystem.amber : DesignSystem.text)
+                }
+                .frame(width: 82, alignment: .leading)
+
+                Text("\(Self.expShort(c.expiration)) (\(dte)d)")
+                    .foregroundColor(DesignSystem.text2)
+                    .frame(width: 92, alignment: .leading)
+
+                Text(String(format: "%.2f", c.bid))
+                    .foregroundColor(DesignSystem.text2)
+                    .frame(width: 70, alignment: .trailing)
+
+                Text(String(format: "%.2f", c.ask))
+                    .foregroundColor(DesignSystem.text)
+                    .frame(width: 70, alignment: .trailing)
+
+                Text(String(format: "%.1f%%", spreadPct))
+                    .foregroundColor(spreadPct <= 10 ? DesignSystem.long : DesignSystem.short)
+                    .frame(width: 64, alignment: .trailing)
+
+                Text(String(format: "%.2f", c.delta))
+                    .foregroundColor(abs(c.delta) >= 0.45 && abs(c.delta) <= 0.60 ? DesignSystem.long : DesignSystem.text2)
+                    .frame(width: 70, alignment: .trailing)
+
+                Text("\(c.volume)")
+                    .foregroundColor(c.volume >= 100 ? DesignSystem.text : DesignSystem.muted)
+                    .frame(width: 72, alignment: .trailing)
+
+                Text("\(c.openInterest)")
+                    .foregroundColor(c.openInterest >= 100 ? DesignSystem.text2 : DesignSystem.muted)
+                    .frame(width: 64, alignment: .trailing)
+
+                Text(String(format: "%.0f%%", c.impliedVolatility))
+                    .foregroundColor(DesignSystem.muted)
+                    .frame(width: 54, alignment: .trailing)
+
+                fitBadge(for: c)
+                    .frame(width: 78, alignment: .trailing)
+
+                Spacer(minLength: 8)
+
+                Text(isCopied ? "COPIED" : "BUY ×\(count)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(isCopied ? .black : (isPick ? DesignSystem.amber : DesignSystem.muted))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(isCopied ? DesignSystem.long : Color.clear)
+                    .frame(width: 82, alignment: .trailing)
+            }
+            .font(.system(size: 12, weight: isPick ? .bold : .regular, design: .monospaced))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(isPick ? DesignSystem.amber.opacity(0.08) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func fitBadge(for c: OptionContract) -> some View {
+        switch fit(for: c) {
+        case .bestPick:
+            Text("★ BUY")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundColor(.black)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(DesignSystem.amber)
+        case .pass:
+            Text("PASS")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundColor(DesignSystem.long)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .overlay(Rectangle().stroke(DesignSystem.long.opacity(0.5), lineWidth: 1))
+        case .reject(let reason):
+            Text(reason)
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundColor(DesignSystem.faint)
+        }
+    }
+
+    @MainActor
+    private func loadChain() async {
+        isLoading = true
+        errorMessage = nil
+        sessionBanner = nil
+
+        let availability = OptionSelector.chainAvailability(symbol: "VXX")
+        if case .closedFrozenChain(let reason) = availability {
+            sessionBanner = reason
+        } else if case .liveExtendedGTH(let note) = availability {
+            sessionBanner = note
+        }
+
+        do {
+            let fetched = try await SchwabService.shared.fetchOptionsChain("VXX")
+            chain = fetched
+            suggestion = OptionSelector.suggestWithFallback(
+                side: .put,
+                chain: fetched,
+                budget: budget,
+                isExtendedGTH: availability.isExtendedGTH
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func copyTicket(_ text: String, contractID: UUID) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
+        copiedContractID = contractID
+        Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if copiedContractID == contractID {
+                copiedContractID = nil
+            }
+        }
+    }
+
+    private static let expKeyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "M/d"
+        f.timeZone = StrategySpec.easternTimeZone
+        return f
+    }()
+
+    private static func expKey(_ date: Date) -> String {
+        "\(expKeyFormatter.string(from: date)) (\(OptionSelector.daysUntil(date, now: Date()))d)"
+    }
+
+    private static func expShort(_ date: Date) -> String {
+        expKeyFormatter.string(from: date)
     }
 }

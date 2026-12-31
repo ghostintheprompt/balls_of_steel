@@ -29,15 +29,14 @@ Steel Trading Desk is a local-first, accuracy-first desk for a personal VXX/VIX/
 
 | Feature | Description |
 | :--- | :--- |
-| **Five-condition setup check** | Volume → valid time window → VXX/VIX ratio + divergence direction → VWAP / key level → rejection pattern. Every condition is visible; nothing is hidden inside a summary row. |
-| **Accuracy-gated alerts** | Alerts fail closed. Stale, delayed, simulated, partial, disconnected, or unverifiable data must be labeled and blocked. |
-| **Tape entry** | Fast manual input from ThinkOrSwim, Schwab, or your primary charting platform. |
-| **Schwab dev access** | Narrow-audience by design: enter your own Schwab developer app key and app secret, stored locally in Keychain. Schwab market-data streaming is the target feed. No shared secret ships with the app. |
-| **Feed suitability checks** | Live data has to prove it is suitable for this system: correct symbols, source timestamps, freshness, heartbeats, complete VXX/VIX/VWAP inputs, and fail-closed alert behavior. |
-| **Schwab-gated chart** | Native chart surface uses verified Schwab live candles only. Without Schwab OAuth it shows a locked source state, not public delayed data. |
+| **Five-condition Order of Attack** | Volume → valid ET window → VXX/VIX ratio + divergence direction → VWAP / key level → exact rejection pattern + timeframe (`Shooting Star · 5m`, `Bearish Engulfing · 1m`, etc.). Every gate shows its live number and a `PASS` / `BLOCK` / `NO` badge; nothing is hidden. |
+| **10s live Schwab chart & sub-panels** | Native Swift Charts (`1m` / `5m` / `15m` / `1H`) fed by verified live Schwab candles only, with `VWAP`, `SMA20`, `SMA50`, ThinkOrSwim-style pattern pills (`SS`, `DJ`, `BE`, `HG`, `HM`), real-time volume bars with `200%` line, a **`VXX / VIX` Ratio & Divergence** panel (`1.45 MIN` / `1.60 PREM` + `RATIO \| DIV` toggle), and a synchronized hover crosshair + OHLCV readout strip. |
+| **Live VXX Options Chain** | Built-in **`VXX CHAIN`** drawer on the right rail (under Second Read & Trade Journal) plus automatic staging in `NEXT MOVE` on `STALKING 4/5` / `CLEARED`. Highlights the #1 `★ BUY` fade put with rationale (`0.55 Δ`, spread, DTE, tier budget), `QUALIFIED ONLY` filter, `FIT` rejection tags, and 1-click ThinkOrSwim limit ticket copy (`BUY +N VXX ... LMT`). |
+| **Second Read (Prompt Desk)** | 2-column boiler-room cockpit pre-filled with your live 5-gate numbers, divergence, and pattern. Includes `LIVE TAPE CHECK`, all ET window plays (clickable anytime), Post-Trade Review, Crisis Mode, and Tilt Reset, with 1-click `COPY PROMPT` and `COPY + CLAUDE / CHATGPT / GEMINI`. |
+| **Accuracy-gated alerts & 24x5 regimes** | Alerts fail closed on stale, disconnected, or frozen data. Optional `24x5 Extended Watch` mode models the real EXTO / Cboe GTH venue split and refuses to suggest VXX puts off frozen overnight closing chains (`16:15–07:30 ET`). |
+| **Trade Journal & Desk Capture** | Automatic trade logging + desk screenshot on entry (`SignalMonitor` → `TradeJournal`), plus a toolbar **camera button** (1-click PNG to `~/Pictures/Steel Trading Desk` + clipboard) and native H.264 **`REC`** window capture. |
+| **Schwab dev access** | Narrow-audience by design: enter your own Schwab developer app key and app secret, stored locally in Keychain, with a 7-day OAuth countdown and `Test VXX Chain` check in `Settings → SCHWAB`. No shared secret ships with the app. |
 | **Session-close takeover** | From 16:10 to the 16:15 ET extended close, the phone prioritizes close-management rules, open risk, and the alert-session countdown. |
-| **Second Read** | A structured prompt for outside-model sanity checks, always available from live tape data — not just during scheduled windows. Never the green light. |
-| **Trade Journal** | Every trade you take is logged automatically the moment you take it: entry price, VWAP, ratio, VIX, trading window, and a screenshot of the desk at that exact moment — a real record to check against later, not a memory of what you thought you saw. Wired and real in code (`SignalMonitor` calls it directly); not yet confirmed end-to-end against a live trade, so watch your first real entry/close to make sure it behaves as described. |
 | **Boiler-room visual system** | CRT amber on near-black, IBM Plex everything, hairline borders, sharp corners. |
 | **Local-first privacy** | Zero telemetry. Zero analytics. All data stays on your hardware. |
 
@@ -67,13 +66,17 @@ cp .env.example .env   # then fill in your Schwab app key/secret
 ./scripts/run_local.sh
 ```
 
-This builds, kills any already-running instance, and launches the built
-binary directly — **not** `open Steel_Trading_Desk.app` and not Xcode's own
-`Cmd + R`. Neither of those forwards this shell's `.env` variables to the
-launched process (a real macOS quirk, not a bug here), so a Cmd+R launch
-starts the app with no Schwab credentials seeded and live mode silently
-never connects. `run_local.sh` is the only launch path that actually seeds
-`SCHWAB_APP_KEY` / `SCHWAB_APP_SECRET` on first run.
+This builds (via full Xcode or standalone Command Line Tools `swiftc`),
+refreshes `/Applications/Steel Trading Desk.app` with a permanent ad-hoc
+macOS signature (no 7-day provisioning expiry on Mac), kills any
+already-running instance, and launches the built binary directly — **not**
+`open Steel_Trading_Desk.app` and not Xcode's own `Cmd + R`. Neither of
+those forwards this shell's `.env` variables to the launched process (a real
+macOS quirk, not a bug here), so a Cmd+R launch starts the app with no
+Schwab credentials seeded and live mode silently never connects.
+`run_local.sh` is the only launch path that actually seeds
+`SCHWAB_APP_KEY` / `SCHWAB_APP_SECRET` on first run. Pass `--install-only`
+to refresh `/Applications/Steel Trading Desk.app` without launching.
 
 Xcode itself is still where you'd open the project to browse or edit code
 (`open Steel_Trading_Desk.xcodeproj`), and iOS/iPadOS builds do go through

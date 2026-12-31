@@ -5,313 +5,470 @@ import AppKit
 import UIKit
 #endif
 
-// MARK: - Prompt Coach View
+// MARK: - Prompt Desk (Second Read Cockpit)
 //
-// Delivers the right analysis prompt for the active trading window. Visual
-// language matches SystemsPanel (Settings) / TradeJournalView: flat,
-// hairline-bordered panels, monospace label/value rows, amber accents --
-// this file used to be built against an older, generic-iOS visual language
-// (system fonts, colored circle icon badges, rounded pill buttons) that
-// never matched the rest of the app.
+// Fast, zero-friction workflow:
+//   1. Pick a prompt on the left (Live Check is selected by default; every
+//      scheduled ET window, Post-Trade Review, and Crisis/Tilt check is one
+//      click away — never locked out).
+//   2. Verify the live tape strip injected into the prompt.
+//   3. Hit COPY PROMPT (or 1-click Copy + Open in ChatGPT / Claude / Gemini).
 
 struct PromptCoachView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var viewModel = PromptCoachViewModel()
-    @StateObject private var notifications = SignalNotification.shared
+    @ObservedObject private var liveTape = LiveTapeService.shared
+
+    @State private var selectedItemID: String = "live-check"
+    @State private var copiedFeedback: String? = nil
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(DesignSystem.hairline).frame(height: 1)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    promptPanel(
-                        title: "CURRENT TAPE",
-                        accent: DesignSystem.amber,
-                        body: viewModel.currentTapePrompt,
-                        onCopy: { copyToPasteboard(viewModel.currentTapePrompt) }
-                    )
+            #if os(macOS)
+            HStack(spacing: 0) {
+                promptSidebar
+                    .frame(width: 240)
+                    .background(DesignSystem.bg1)
 
-                    if let postTradePrompt = viewModel.postTradeAnalysisPrompt {
-                        promptPanel(
-                            title: "POST-TRADE REVIEW",
-                            accent: DesignSystem.text2,
-                            body: postTradePrompt,
-                            onCopy: { copyToPasteboard(postTradePrompt) }
-                        )
-                    }
+                Rectangle().fill(DesignSystem.hairline).frame(width: 1)
 
-                    if let activePrompt = viewModel.activePrompt {
-                        promptPanel(
-                            title: "WINDOW PROMPT · \(activePrompt.type.displayName.uppercased())",
-                            accent: DesignSystem.long,
-                            body: viewModel.generatePromptWithLiveData(activePrompt),
-                            onCopy: { viewModel.copyPrompt(activePrompt) },
-                            onMarkUsed: { viewModel.markAsUsed(activePrompt) }
-                        )
-                    }
-
-                    schedulePanel
-
-                    if !viewModel.conditionalPrompts.isEmpty {
-                        conditionalPanel
-                    }
-
-                    historyPanel
-                }
-                .padding(16)
+                promptWorkspace
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(DesignSystem.bg)
             }
+            #else
+            VStack(spacing: 0) {
+                mobilePromptPicker
+                Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+                promptWorkspace
+            }
+            #endif
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: 780, idealWidth: 900, minHeight: 580, idealHeight: 680)
         .background(DesignSystem.bg.ignoresSafeArea())
         .task {
             await viewModel.startMonitoring()
         }
     }
 
-    // MARK: Header
+    // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Text("PROMPT DESK")
-                .font(DesignSystem.Typography.labelFont)
-                .tracking(1.6)
-                .foregroundColor(DesignSystem.amber)
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Text("SECOND READ · PROMPT DESK")
+                    .font(DesignSystem.Typography.labelFont)
+                    .tracking(1.6)
+                    .foregroundColor(DesignSystem.amber)
+                Text("COPY → PASTE INTO AI FOR COLD DISCIPLINE CHECK")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(DesignSystem.muted)
+                    .lineLimit(1)
+            }
 
             Spacer()
 
-            headerIconButton("arrow.clockwise", help: "Refresh") {
+            headerActionButton("arrow.clockwise", label: "REFRESH") {
                 viewModel.refreshPrompts()
             }
-            headerIconButton("bell", help: notifications.isPermissionGranted ? "Test Notification" : notifications.permissionActionTitle) {
-                Task {
-                    if notifications.isPermissionGranted {
-                        notifications.sendTestNotification()
-                    } else {
-                        await notifications.handlePermissionAction()
-                    }
-                }
-            }
+
             #if os(macOS)
-            headerIconButton("xmark", help: "Close") {
+            Button {
                 dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(DesignSystem.text2)
+                    .frame(width: 28, height: 28)
+                    .background(DesignSystem.bg1)
+                    .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
+            .help("Close Prompt Desk")
             #endif
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(DesignSystem.bg)
+        .padding(.vertical, 11)
+        .background(DesignSystem.bg1)
     }
 
-    private func headerIconButton(_ systemImage: String, help: String, action: @escaping () -> Void) -> some View {
+    private func headerActionButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(DesignSystem.primaryText)
-                .frame(width: 30, height: 30)
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+            }
+            .foregroundColor(DesignSystem.text2)
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(DesignSystem.bg)
+            .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Left Sidebar (Pick Prompt)
+
+    private var promptSidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                sidebarSection("NOW")
+                sidebarRow(
+                    id: "live-check",
+                    title: "LIVE TAPE CHECK",
+                    subtitle: "All 5 gates · ready anytime",
+                    badge: liveTape.isLive ? "LIVE" : "TAPE",
+                    badgeAccent: liveTape.isLive ? DesignSystem.long : DesignSystem.amber
+                )
+
+                sidebarSection("ET WINDOWS")
+                ForEach(viewModel.scheduledWindowPrompts, id: \.id) { prompt in
+                    let status = viewModel.etScheduleStatus(for: prompt)
+                    sidebarRow(
+                        id: "sched-\(prompt.type.rawKey)",
+                        title: prompt.type.shortTitle,
+                        subtitle: status.clockLabel,
+                        badge: status.badge,
+                        badgeAccent: status.accent
+                    )
+                }
+
+                sidebarSection("REVIEW & DISCIPLINE")
+                sidebarRow(
+                    id: "post-trade",
+                    title: "POST-TRADE REVIEW",
+                    subtitle: viewModel.postTradeAnalysisPrompt != nil ? "Journal trade loaded" : "Manual trade debrief",
+                    badge: viewModel.postTradeAnalysisPrompt != nil ? "READY" : nil,
+                    badgeAccent: DesignSystem.long
+                )
+                sidebarRow(
+                    id: "crisis",
+                    title: "CRISIS MODE (VIX >30)",
+                    subtitle: "Regime & size cut check",
+                    badge: (viewModel.manualDataEntry?.vixLevel ?? 0) >= 30 ? "ACTIVE" : nil,
+                    badgeAccent: DesignSystem.short
+                )
+                sidebarRow(
+                    id: "tilt",
+                    title: "LOSING STREAK / TILT",
+                    subtitle: "Reset before forcing a trade",
+                    badge: nil,
+                    badgeAccent: DesignSystem.short
+                )
+
+                if !viewModel.promptHistory.isEmpty {
+                    sidebarSection("RECENTLY COPIED")
+                    ForEach(Array(viewModel.promptHistory.prefix(4))) { record in
+                        HStack {
+                            Text(record.label)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(DesignSystem.muted)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(record.timestamp, style: .relative)
+                                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                                .foregroundColor(DesignSystem.faint)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sidebarSection(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .tracking(1.4)
+            .foregroundColor(DesignSystem.muted)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignSystem.bg)
+            .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .top)
+            .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .bottom)
+    }
+
+    private func sidebarRow(
+        id: String,
+        title: String,
+        subtitle: String,
+        badge: String?,
+        badgeAccent: Color
+    ) -> some View {
+        let isSelected = selectedItemID == id
+        return Button {
+            selectedItemID = id
+            copiedFeedback = nil
+        } label: {
+            HStack(spacing: 8) {
+                Rectangle()
+                    .fill(isSelected ? DesignSystem.amber : Color.clear)
+                    .frame(width: 3)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(isSelected ? DesignSystem.amber : DesignSystem.text)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                        .foregroundColor(DesignSystem.muted)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(badge == "LIVE" || badge == "ACTIVE" ? .black : badgeAccent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(badge == "LIVE" || badge == "ACTIVE" ? badgeAccent : badgeAccent.opacity(0.14))
+                }
+            }
+            .padding(.trailing, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? DesignSystem.amber.opacity(0.08) : Color.clear)
+            .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .bottom)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    #if !os(macOS)
+    private var mobilePromptPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                mobileChip("live-check", "LIVE CHECK")
+                ForEach(viewModel.scheduledWindowPrompts, id: \.id) { p in
+                    mobileChip("sched-\(p.type.rawKey)", p.type.shortTitle)
+                }
+                mobileChip("post-trade", "POST-TRADE")
+                mobileChip("crisis", "CRISIS")
+                mobileChip("tilt", "TILT RESET")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(DesignSystem.bg1)
+    }
+
+    private func mobileChip(_ id: String, _ label: String) -> some View {
+        let isSelected = selectedItemID == id
+        return Button {
+            selectedItemID = id
+            copiedFeedback = nil
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(isSelected ? .black : DesignSystem.text2)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(isSelected ? DesignSystem.amber : DesignSystem.bg)
+                .overlay(Rectangle().stroke(isSelected ? Color.clear : DesignSystem.hairline, lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(DesignSystem.bg1)
-        .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.hairline, lineWidth: 1))
-        .help(help)
+    }
+    #endif
+
+    // MARK: - Right Workspace (Live Strip + Prompt + Actions)
+
+    private var activePromptSpec: (title: String, purpose: String, text: String) {
+        if selectedItemID == "live-check" {
+            return (
+                "LIVE TAPE CHECK",
+                "Paste into an AI for a brutally honest Go / No-Go second read on your live 5 gates.",
+                viewModel.currentTapePrompt(snapshot: liveTape.lastSnapshot)
+            )
+        }
+        if selectedItemID == "post-trade" {
+            return (
+                "POST-TRADE REVIEW",
+                "Debrief your latest Trade Journal entry against your VXX discipline rules.",
+                viewModel.postTradeAnalysisPrompt ?? viewModel.fallbackPostTradePrompt
+            )
+        }
+        if selectedItemID == "crisis" {
+            let p = PromptLibrary.shared.prompts.first(where: { $0.type == .crisisMode })
+            return (
+                "CRISIS MODE (VIX > 30)",
+                "Check whether VIX regime expansion invalidates standard fade sizing.",
+                p.map { viewModel.generatePromptWithLiveData($0, snapshot: liveTape.lastSnapshot) } ?? ""
+            )
+        }
+        if selectedItemID == "tilt" {
+            let p = PromptLibrary.shared.prompts.first(where: { $0.type == .losingStreak })
+            return (
+                "LOSING STREAK / TILT RESET",
+                "Run before taking another contract after consecutive losses.",
+                p.map { viewModel.generatePromptWithLiveData($0, snapshot: liveTape.lastSnapshot) } ?? ""
+            )
+        }
+        if let match = viewModel.scheduledWindowPrompts.first(where: { "sched-\($0.type.rawKey)" == selectedItemID }) {
+            return (
+                match.type.displayName.uppercased(),
+                "Pre-filled with live VXX/VIX/VWAP/volume data for the \(viewModel.etScheduleStatus(for: match).clockLabel) window.",
+                viewModel.generatePromptWithLiveData(match, snapshot: liveTape.lastSnapshot)
+            )
+        }
+        return (
+            "LIVE TAPE CHECK",
+            "Live 5-gate discipline check.",
+            viewModel.currentTapePrompt(snapshot: liveTape.lastSnapshot)
+        )
     }
 
-    // MARK: Prompt panel (post-trade review / active window prompt)
+    private var promptWorkspace: some View {
+        let spec = activePromptSpec
 
-    private func promptPanel(
-        title: String,
-        accent: Color,
-        body: String,
-        onCopy: @escaping () -> Void,
-        onMarkUsed: (() -> Void)? = nil
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title)
-                    .font(DesignSystem.Typography.labelFont)
-                    .tracking(1.4)
-                    .foregroundColor(accent)
-                Spacer()
-                Button(action: onCopy) {
-                    Label("Copy", systemImage: "doc.on.clipboard")
-                        .font(DesignSystem.Typography.captionFont)
-                }
-                .buttonStyle(.bordered)
-                .tint(DesignSystem.amber)
-                if let onMarkUsed {
-                    Button(action: onMarkUsed) {
-                        Label("Used", systemImage: "checkmark")
-                            .font(DesignSystem.Typography.captionFont)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(DesignSystem.muted)
-                }
-            }
+        return VStack(alignment: .leading, spacing: 0) {
+            // Live data strip injected into this prompt
+            injectedLiveTapeStrip
+            Rectangle().fill(DesignSystem.hairline).frame(height: 1)
 
-            ScrollView {
-                Text(body)
-                    .font(DesignSystem.Typography.captionFont)
+            // Prompt title + purpose
+            VStack(alignment: .leading, spacing: 4) {
+                Text(spec.title)
+                    .font(DesignSystem.Typography.headlineFont)
+                    .foregroundColor(DesignSystem.amber)
+                Text(spec.purpose)
+                    .font(.system(size: 12, weight: .regular, design: .default))
                     .foregroundColor(DesignSystem.text2)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            // Crisp, selectable prompt preview
+            ScrollView {
+                Text(spec.text)
+                    .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                    .foregroundColor(DesignSystem.text)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-            }
-            .frame(maxHeight: 160)
-            .background(DesignSystem.bg1)
-            .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.hairline, lineWidth: 1))
-        }
-        .padding(14)
-        .background(DesignSystem.panel)
-        .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(accent.opacity(0.5), lineWidth: 1))
-    }
-
-    // MARK: Today's schedule
-
-    private var schedulePanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("TODAY'S SCHEDULE")
-                .font(DesignSystem.Typography.labelFont)
-                .tracking(1.6)
-                .foregroundColor(DesignSystem.amber)
-
-            VStack(spacing: 0) {
-                ForEach(Array(viewModel.todayPrompts.enumerated()), id: \.element.id) { index, prompt in
-                    scheduleRow(prompt)
-                    if index < viewModel.todayPrompts.count - 1 {
-                        Rectangle().fill(DesignSystem.hairline).frame(height: 1)
-                    }
-                }
+                    .padding(14)
             }
             .background(DesignSystem.bg1)
-            .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.hairline, lineWidth: 1))
-        }
-        .padding(14)
-        .background(DesignSystem.panel)
-        .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.hairline, lineWidth: 1))
-    }
+            .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+            .padding(.horizontal, 16)
 
-    private func scheduleRow(_ prompt: TradingPrompt) -> some View {
-        let isActive = viewModel.isActive(prompt)
-        return HStack {
-            Text(prompt.type.displayName.uppercased())
-                .font(DesignSystem.Typography.captionFont)
-                .foregroundColor(isActive ? DesignSystem.long : DesignSystem.text2)
-            Spacer()
-            if isActive {
+            // Action bar: primary Copy + 1-click Copy & Open in AI
+            VStack(spacing: 8) {
                 Button {
-                    viewModel.copyPrompt(prompt)
+                    copyAndRecord(title: spec.title, text: spec.text, feedback: "COPIED TO CLIPBOARD")
                 } label: {
-                    Text("COPY")
-                        .font(DesignSystem.Typography.labelFont)
-                        .tracking(1.2)
+                    HStack(spacing: 8) {
+                        Image(systemName: copiedFeedback != nil ? "checkmark.circle.fill" : "doc.on.clipboard.fill")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(copiedFeedback ?? "COPY PROMPT")
+                            .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            .tracking(1.2)
+                    }
+                    .foregroundColor(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(copiedFeedback != nil ? DesignSystem.long : DesignSystem.amber)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
-                .tint(DesignSystem.amber)
+                .buttonStyle(.plain)
+
+                #if os(macOS)
+                HStack(spacing: 8) {
+                    aiLaunchButton("COPY + CLAUDE", urlString: "https://claude.ai/new", title: spec.title, text: spec.text)
+                    aiLaunchButton("COPY + CHATGPT", urlString: "https://chatgpt.com/", title: spec.title, text: spec.text)
+                    aiLaunchButton("COPY + GEMINI", urlString: "https://gemini.google.com/app", title: spec.title, text: spec.text)
+                }
+                #endif
+            }
+            .padding(16)
+        }
+    }
+
+    private var injectedLiveTapeStrip: some View {
+        HStack(spacing: 12) {
+            if let entry = viewModel.manualDataEntry {
+                stripMetric("VXX", String(format: "$%.2f", entry.price), accent: DesignSystem.text)
+                stripMetric("VIX", String(format: "%.2f", entry.vixLevel), accent: DesignSystem.text)
+                stripMetric("RATIO", String(format: "%.3f", entry.ratio),
+                            accent: entry.ratio >= StrategySpec.minimumRatioForEntry ? DesignSystem.long : DesignSystem.short)
+                stripMetric("VOL", "\(Int(entry.volumePercent))%",
+                            accent: entry.volumePercent >= entry.timeWindow.requiredVolumePercent ? DesignSystem.long : DesignSystem.short)
+                if entry.vwapValue > 0 {
+                    stripMetric("VWAP", String(format: "$%.2f %@", entry.vwapValue, entry.vwapPosition.shortName), accent: DesignSystem.vwap)
+                }
+                stripMetric("WIN", entry.timeWindow.shortName, accent: DesignSystem.amber)
             } else {
-                Text(scheduleTimeText(prompt))
-                    .font(DesignSystem.Typography.captionFont)
-                    .foregroundColor(DesignSystem.faint)
+                Text("NO LIVE TAPE YET — ENTER TAPE OR ENABLE SCHWAB LIVE")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(DesignSystem.short)
             }
+            Spacer(minLength: 0)
         }
-        .padding(12)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(DesignSystem.bg1)
     }
 
-    private func scheduleTimeText(_ prompt: TradingPrompt) -> String {
-        switch prompt.scheduledTime {
-        case .time(let hour, let minute):
-            let now = Date()
-            let calendar = Calendar.current
-            guard let target = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now) else { return "" }
-            let minutes = calendar.dateComponents([.minute], from: now, to: target).minute ?? 0
-            if minutes < 0 { return "PAST" }
-            if minutes == 0 { return "NOW" }
-            return "IN \(minutes)M"
-        default:
-            return "CONDITIONAL"
+    private func stripMetric(_ label: String, _ value: String, accent: Color) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(DesignSystem.muted)
+            Text(value)
+                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                .foregroundColor(accent)
         }
     }
 
-    // MARK: Conditional alerts
-
-    private var conditionalPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("CONDITIONAL ALERTS")
-                .font(DesignSystem.Typography.labelFont)
-                .tracking(1.6)
-                .foregroundColor(DesignSystem.short)
-
-            VStack(spacing: 0) {
-                ForEach(Array(viewModel.conditionalPrompts.enumerated()), id: \.element.id) { index, prompt in
-                    HStack {
-                        Text(prompt.type.displayName.uppercased())
-                            .font(DesignSystem.Typography.captionFont)
-                            .foregroundColor(DesignSystem.text2)
-                        Spacer()
-                        Button {
-                            viewModel.copyPrompt(prompt)
-                        } label: {
-                            Text("COPY")
-                                .font(DesignSystem.Typography.labelFont)
-                                .tracking(1.2)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(DesignSystem.short)
-                    }
-                    .padding(12)
-                    if index < viewModel.conditionalPrompts.count - 1 {
-                        Rectangle().fill(DesignSystem.hairline).frame(height: 1)
-                    }
-                }
+    #if os(macOS)
+    private func aiLaunchButton(_ label: String, urlString: String, title: String, text: String) -> some View {
+        Button {
+            copyAndRecord(title: title, text: text, feedback: "COPIED · OPENING \(label.replacingOccurrences(of: "COPY + ", with: ""))")
+            if let url = URL(string: urlString) {
+                NSWorkspace.shared.open(url)
             }
+        } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .tracking(0.6)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundColor(DesignSystem.text2)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
             .background(DesignSystem.bg1)
-            .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.short.opacity(0.3), lineWidth: 1))
+            .overlay(Rectangle().stroke(DesignSystem.hairline, lineWidth: 1))
+            .contentShape(Rectangle())
         }
-        .padding(14)
-        .background(DesignSystem.panel)
-        .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.short.opacity(0.3), lineWidth: 1))
+        .buttonStyle(.plain)
     }
+    #endif
 
-    // MARK: History
-
-    private var historyPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("RECENT")
-                .font(DesignSystem.Typography.labelFont)
-                .tracking(1.6)
-                .foregroundColor(DesignSystem.amber)
-
-            if viewModel.promptHistory.isEmpty {
-                Text("Nothing marked used yet.")
-                    .font(DesignSystem.Typography.captionFont)
-                    .foregroundColor(DesignSystem.faint)
-            } else {
-                let recent = Array(viewModel.promptHistory.prefix(5))
-                VStack(spacing: 0) {
-                    ForEach(Array(recent.enumerated()), id: \.element.id) { index, record in
-                        HStack {
-                            Text(record.promptType.displayName.uppercased())
-                                .font(DesignSystem.Typography.captionFont)
-                                .foregroundColor(DesignSystem.text2)
-                            Spacer()
-                            Text(record.timestamp, style: .relative)
-                                .font(DesignSystem.Typography.captionFont)
-                                .foregroundColor(DesignSystem.faint)
-                        }
-                        .padding(12)
-                        if index < recent.count - 1 {
-                            Rectangle().fill(DesignSystem.hairline).frame(height: 1)
-                        }
-                    }
-                }
-                .background(DesignSystem.bg1)
-                .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.hairline, lineWidth: 1))
-            }
+    private func copyAndRecord(title: String, text: String, feedback: String) {
+        copyToPasteboard(text)
+        viewModel.recordCopy(label: title)
+        copiedFeedback = feedback
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            copiedFeedback = nil
         }
-        .padding(14)
-        .background(DesignSystem.panel)
-        .overlay(RoundedRectangle(cornerRadius: DesignSystem.cornerRadius).stroke(DesignSystem.hairline, lineWidth: 1))
     }
 
     private func copyToPasteboard(_ text: String) {
@@ -324,10 +481,46 @@ struct PromptCoachView: View {
     }
 }
 
+// MARK: - PromptType Presentation Helpers
+
+private extension TradingPrompt.PromptType {
+    var rawKey: String {
+        switch self {
+        case .preMarketAnalysis: return "premarket"
+        case .morningWindow: return "morning"
+        case .lunchWindow: return "lunch"
+        case .powerHourAnalysis: return "power"
+        case .institutionalFlowAlert: return "inst"
+        case .exitReminder: return "exit"
+        case .postTradeAnalysis: return "post"
+        case .weeklyReview: return "weekly"
+        case .monthlyReview: return "monthly"
+        case .crisisMode: return "crisis"
+        case .losingStreak: return "streak"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .preMarketAnalysis: return "PRE-MARKET"
+        case .morningWindow: return "MORNING FADE"
+        case .lunchWindow: return "LUNCH CHECK"
+        case .powerHourAnalysis: return "POWER HOUR"
+        case .institutionalFlowAlert: return "INSTITUTIONAL"
+        case .exitReminder: return "EXIT REMINDER"
+        case .postTradeAnalysis: return "POST-TRADE"
+        case .weeklyReview: return "WEEKLY"
+        case .monthlyReview: return "MONTHLY"
+        case .crisisMode: return "CRISIS MODE"
+        case .losingStreak: return "TILT RESET"
+        }
+    }
+}
+
 // MARK: - Prompt History Record
 struct PromptHistoryRecord: Identifiable {
     let id = UUID()
-    let promptType: TradingPrompt.PromptType
+    let label: String
     let timestamp: Date
 }
 
@@ -347,18 +540,36 @@ class PromptCoachViewModel: ObservableObject {
 
     init() {
         loadManualDataEntry()
+        loadTodayPrompts()
         refreshPostTradePrompt()
+    }
+
+    var scheduledWindowPrompts: [TradingPrompt] {
+        todayPrompts.filter {
+            switch $0.type {
+            case .preMarketAnalysis, .morningWindow, .lunchWindow, .powerHourAnalysis, .institutionalFlowAlert, .exitReminder:
+                return true
+            default:
+                return false
+            }
+        }
     }
 
     func startMonitoring() async {
         loadTodayPrompts()
+        loadManualDataEntry()
+        checkActivePrompt()
+        checkConditionalPrompts()
+        refreshPostTradePrompt()
 
+        monitoringTask?.cancel()
         monitoringTask = Task {
             while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled else { break }
+                loadManualDataEntry()
                 checkActivePrompt()
                 checkConditionalPrompts()
-                loadManualDataEntry() // Refresh manual entry
-                try? await Task.sleep(nanoseconds: 60_000_000_000) // Check every minute
             }
         }
     }
@@ -372,86 +583,132 @@ class PromptCoachViewModel: ObservableObject {
     }
 
     func checkConditionalPrompts() {
-        // Check VIX level from manual entry
         let vix = manualDataEntry?.vixLevel ?? 0
         let losingStreak = journal.calculateLosingStreak()
-
-        conditionalPrompts = promptLibrary.checkConditionalPrompts(
-            vix: vix,
-            losingStreak: losingStreak
-        )
+        conditionalPrompts = promptLibrary.checkConditionalPrompts(vix: vix, losingStreak: losingStreak)
     }
 
     func loadManualDataEntry() {
-        // Load from UserDefaults
         if let data = UserDefaults.standard.data(forKey: "lastMarketDataEntry"),
            let entry = try? JSONDecoder().decode(MarketDataEntry.self, from: data) {
             manualDataEntry = entry
         }
     }
 
-    func isActive(_ prompt: TradingPrompt) -> Bool {
-        activePrompt?.id == prompt.id
+    func recordCopy(label: String) {
+        promptHistory.insert(PromptHistoryRecord(label: label, timestamp: Date()), at: 0)
     }
 
-    /// Always available, whatever the clock says -- built from the same
-    /// live tape data the dashboard shows, not tied to a scheduled window.
-    var currentTapePrompt: String {
+    struct ScheduleStatus {
+        let clockLabel: String
+        let badge: String?
+        let accent: Color
+    }
+
+    /// Always computed in America/New_York ET (never device local timezone).
+    func etScheduleStatus(for prompt: TradingPrompt, now: Date = Date()) -> ScheduleStatus {
+        guard case let .time(hour, minute) = prompt.scheduledTime else {
+            return ScheduleStatus(clockLabel: "Conditional", badge: nil, accent: DesignSystem.muted)
+        }
+        let clockLabel = String(format: "%02d:%02d ET", hour, minute)
+        let cal = StrategySpec.easternCalendar
+        let comps = cal.dateComponents(in: StrategySpec.easternTimeZone, from: now)
+        let nowMin = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        let targetMin = hour * 60 + minute
+        let diff = targetMin - nowMin
+
+        if abs(diff) <= 15 {
+            return ScheduleStatus(clockLabel: clockLabel, badge: "LIVE", accent: DesignSystem.long)
+        }
+        if diff > 0 {
+            let text = diff >= 60 ? "IN \(diff / 60)H" : "IN \(diff)M"
+            return ScheduleStatus(clockLabel: clockLabel, badge: text, accent: DesignSystem.amber)
+        }
+        return ScheduleStatus(clockLabel: clockLabel, badge: "PAST", accent: DesignSystem.faint)
+    }
+
+    /// Live-tape prompt built from the exact same 5-gate numbers shown on the desk.
+    func currentTapePrompt(snapshot: LiveTapeService.LiveSnapshot?) -> String {
         guard let entry = manualDataEntry else {
-            return "No tape yet. Enter a manual read or wait for a live tick, then check back here."
+            return "No live tape yet. Enable Schwab Live in Settings or enter a manual read first."
         }
 
+        let reqVol = Int(entry.timeWindow.requiredVolumePercent)
+        let volPass = entry.volumePercent >= entry.timeWindow.requiredVolumePercent
+        let winPass = entry.timeWindow.isVXXEntryWindow
+        let ratioPass = entry.ratio >= StrategySpec.minimumRatioForEntry
+
         var lines: [String] = [
-            "Checking the desk right now (\(dataFreshness(entry.timestamp))).",
+            "Act as a strict, no-nonsense VXX fade trading coach. Evaluate my live 5-gate setup right now (\(dataFreshness(entry.timestamp))). Do not validate a weak trade.",
             "",
-            "LIVE READ:",
-            "- \(entry.instrument.displayName) price: $\(String(format: "%.2f", entry.price))",
-            "- VIX: \(String(format: "%.2f", entry.vixLevel))"
+            "LIVE DESK READ:",
+            "- VXX: $\(String(format: "%.2f", entry.price))",
+            "- VIX: \(String(format: "%.2f", entry.vixLevel))",
+            "- VXX/VIX Ratio: \(String(format: "%.3f", entry.ratio)) (\(entry.ratioTier.uppercased()))"
         ]
-        if entry.instrument == .vxx {
-            lines.append("- VXX/VIX ratio: \(String(format: "%.3f", entry.ratio)) (\(entry.ratioTier.uppercased()))")
+        if let snap = snapshot {
+            let lead = snap.divergencePoints >= 0 ? "VXX outpacing VIX" : "VIX outpacing VXX"
+            lines.append(String(format: "- Divergence: VXX %+.2f%% vs VIX %+.2f%% (%@ by %+.2fpp)", snap.vxxPctChange, snap.vixPctChange, lead, snap.divergencePoints))
         }
+        if entry.vwapValue > 0 {
+            lines.append(String(format: "- VWAP: $%.2f (%@)", entry.vwapValue, entry.vwapPosition.shortName))
+        } else {
+            lines.append("- VWAP: \(entry.vwapPosition.shortName)")
+        }
+
+        let patternLabel = entry.patternConfirmed
+            ? (snapshot?.detectedPatternSummary ?? "Confirmed")
+            : "Waiting (none confirmed)"
+
         lines.append(contentsOf: [
-            "- Volume: \(volumeClassification(entry.volumePercent))",
-            "- VWAP position: \(entry.vwapPosition.shortName)",
-            "- Window: \(entry.timeWindow.displayName)",
-            "- Key level: \(entry.keyLevelConfirmed ? "confirmed" : "not confirmed")",
             "",
-            "Is this actually a clean setup right now, or am I forcing it? Rate volume, timing, ratio, and VWAP/level against the rules -- don't just tell me what I want to hear."
+            "FIVE-GATE ORDER OF ATTACK:",
+            "1. Volume: \(Int(entry.volumePercent))% (need ≥\(reqVol)%) → \(volPass ? "PASS" : "FAIL")",
+            "2. Window: \(entry.timeWindow.displayName) → \(winPass ? "PASS" : "FAIL")",
+            "3. VXX/VIX Ratio: \(String(format: "%.3f", entry.ratio)) (need ≥\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))) → \(ratioPass ? "PASS" : "FAIL")",
+            "4. VWAP / Key Level: \(entry.keyLevelConfirmed ? "CONFIRMED" : "NOT CONFIRMED") → \(entry.keyLevelConfirmed ? "PASS" : "FAIL")",
+            "5. Pattern: \(patternLabel) → \(entry.patternConfirmed ? "PASS" : "FAIL")",
+            "",
+            "GIVE ME A 4-LINE VERDICT:",
+            "1. GO or NO-GO right now?",
+            "2. Which single gate or divergence factor is the strongest edge or biggest red flag?",
+            "3. If NO-GO, what exact condition must change before I touch this?",
+            "4. If GO, what invalidates the fade immediately?"
         ])
         return lines.joined(separator: "\n")
     }
 
-    func generatePromptWithLiveData(_ prompt: TradingPrompt) -> String {
-        // Use manual entry data to pre-fill prompt
+    func generatePromptWithLiveData(_ prompt: TradingPrompt, snapshot: LiveTapeService.LiveSnapshot?) -> String {
         guard let entry = manualDataEntry else {
-            return prompt.template + "\n\nWARNING: No manual data entered. Go to Manual Data Entry to input current market conditions."
+            return prompt.template + "\n\n[NOTE: No live tape loaded yet.]"
         }
 
-        // Convert MarketDataEntry to MarketData for the prompt system
-        // This leverages the centralized logic in PromptSystem
+        let actualVWAP = entry.vwapValue > 0
+            ? entry.vwapValue
+            : (entry.vwapPosition == .above ? entry.price * 0.99 : entry.price * 1.01)
+
         let marketData = MarketData(
             quote: Quote(
-                symbol: "VXX", // Assuming VXX as primary focus
+                symbol: "VXX",
                 price: entry.price,
                 volume: Int(entry.volumePercent * 10_000),
-                vwap: entry.vwapPosition == .above ? entry.price * 0.99 : entry.price * 1.01,
+                vwap: actualVWAP,
                 previousClose: entry.price,
                 timestamp: entry.timestamp,
-                recentCandles: []
+                recentCandles: snapshot?.vxxCandles ?? []
             ),
-            vwap: entry.vwapPosition == .above ? entry.price * 0.99 : entry.price * 1.01,
-            volume: Int(entry.volumePercent * 10000), // Scaled
+            vwap: actualVWAP,
+            volume: Int(entry.volumePercent * 10_000),
             trades: 0,
             ivRank: 0,
             daysToEarnings: 0,
             hasFundamentalNews: false,
             vix: entry.vixLevel,
-            vixDailyChange: 0,
+            vixDailyChange: snapshot?.vixPctChange ?? 0,
             spyDailyChange: 0,
-            newsRisk: .none,
+            newsRisk: entry.newsRisk.toNewsRisk(),
             hasZDTEOptions: false,
-            averageVolume: 1000000,
+            averageVolume: 1_000_000,
             averageOptionsVolume: 0,
             optionsVolume: 0,
             rsi: 0,
@@ -468,68 +725,38 @@ class PromptCoachViewModel: ObservableObject {
 
         let stats = TradingStats.current()
         var filledPrompt = prompt.generateWithLiveData(marketData: marketData, tradingStats: stats)
-
-        // Add volume classification (specialized for manual entry context)
-        let volumeLevel = volumeClassification(entry.volumePercent)
-        filledPrompt = filledPrompt.replacingOccurrences(of: "[VOLUME_LEVEL]", with: volumeLevel)
-
-        // Add data freshness indicator
-        let freshness = dataFreshness(entry.timestamp)
-        filledPrompt += "\n\n[DATA] Data entered: \(freshness)"
-
+        filledPrompt = filledPrompt.replacingOccurrences(of: "[VOLUME_LEVEL]", with: volumeClassification(entry.volumePercent))
+        filledPrompt += "\n\n[LIVE TAPE · \(dataFreshness(entry.timestamp))]"
         return filledPrompt
     }
 
-    private func volumeClassification(_ volumePct: Double) -> String {
-        if volumePct >= 400 {
-            return "MAJOR INSTITUTION (400%+)"
-        } else if volumePct >= 300 {
-            return "INSTITUTIONAL FLOW (300%+)"
-        } else if volumePct >= 200 {
-            return "Standard Entry OK (200%+)"
-        } else {
-            return "BELOW THRESHOLD - SKIP"
-        }
+    var fallbackPostTradePrompt: String {
+        """
+        You are my VXX fade trading coach. Review this trade against my 5-gate discipline rules (Volume ≥200%/300%, Window, VXX/VIX Ratio ≥1.45, VWAP/Key Level, Rejection Pattern, 16:15 ET close):
+
+        - Entry price & time (ET): [FILL IN]
+        - Exit price & time (ET): [FILL IN]
+        - Contract & size: [FILL IN]
+        - Result ($ / %): [FILL IN]
+        - Did all 5 gates pass before entry? [YES/NO]
+
+        In 4 concise bullet points: did I follow the system, what was the real edge or mistake, and what one rule do I enforce on the next setup?
+        """
     }
 
-    private func formatTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+    private func volumeClassification(_ volumePct: Double) -> String {
+        if volumePct >= 400 { return "MAJOR INSTITUTION (\(Int(volumePct))%)" }
+        if volumePct >= 300 { return "INSTITUTIONAL FLOW (\(Int(volumePct))%)" }
+        if volumePct >= 200 { return "STANDARD ENTRY OK (\(Int(volumePct))%)" }
+        return "BELOW THRESHOLD (\(Int(volumePct))%)"
     }
 
     private func dataFreshness(_ date: Date) -> String {
-        let minutes = Int(Date().timeIntervalSince(date) / 60)
-        if minutes < 1 {
-            return "just now"
-        } else if minutes < 60 {
-            return "\(minutes) minute\(minutes == 1 ? "" : "s") ago"
-        } else {
-            let hours = minutes / 60
-            return "\(hours) hour\(hours == 1 ? "" : "s") ago"
-        }
-    }
-
-    func copyPrompt(_ prompt: TradingPrompt) {
-        let filledPrompt = generatePromptWithLiveData(prompt)
-
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(filledPrompt, forType: .string)
-        #else
-        UIPasteboard.general.string = filledPrompt
-        #endif
-    }
-
-    func markAsUsed(_ prompt: TradingPrompt) {
-        promptHistory.insert(
-            PromptHistoryRecord(promptType: prompt.type, timestamp: Date()),
-            at: 0
-        )
-
-        if activePrompt?.id == prompt.id {
-            activePrompt = nil
-        }
+        let secs = Int(Date().timeIntervalSince(date))
+        if secs < 60 { return "\(max(0, secs))s ago" }
+        let mins = secs / 60
+        if mins < 60 { return "\(mins)m ago" }
+        return "\(mins / 60)h ago"
     }
 
     func refreshPostTradePrompt() {
@@ -539,31 +766,22 @@ class PromptCoachViewModel: ObservableObject {
             return
         }
         postTradeAnalysisPrompt = """
-        You are a VXX trading coach. Analyze this trade entry against the discipline framework: \
-        only fade when the ratio is stretched, volume confirms, timing is right, no fresh news.
+        You are a VXX trading coach. Analyze this trade entry against my 5-gate discipline framework: \
+        Volume ≥200%/300%, valid ET window, VXX/VIX ratio ≥1.45, VWAP/key level, rejection pattern, no fresh news.
 
         \(context)
 
-        In 3-4 sentences: did the setup meet all four conditions? What was the actual edge? \
+        In 3-4 concise sentences: did the setup meet all five gates? What was the actual edge? \
         What should be reinforced or avoided next time?
         """
     }
 
     func refreshPrompts() {
+        loadManualDataEntry()
         loadTodayPrompts()
         checkActivePrompt()
         checkConditionalPrompts()
         refreshPostTradePrompt()
-    }
-
-    func toggleNotifications() {
-        Task {
-            if SignalNotification.shared.isPermissionGranted {
-                SignalNotification.shared.sendTestNotification()
-            } else {
-                await SignalNotification.shared.handlePermissionAction()
-            }
-        }
     }
 
     deinit {
