@@ -339,6 +339,8 @@ struct PromptCoachView: View {
             // Live data strip injected into this prompt
             injectedLiveTapeStrip
             Rectangle().fill(DesignSystem.hairline).frame(height: 1)
+            injectedOptionsStrip
+            Rectangle().fill(DesignSystem.hairline).frame(height: 1)
 
             // Prompt title + purpose
             VStack(alignment: .leading, spacing: 4) {
@@ -422,6 +424,56 @@ struct PromptCoachView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(DesignSystem.bg1)
+    }
+
+    private var injectedOptionsStrip: some View {
+        HStack(spacing: 10) {
+            Text("OPTIONS")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(DesignSystem.amber)
+
+            if viewModel.isLoadingChains && viewModel.liveChainPicks == nil {
+                Text("FETCHING LIVE VXX & SPY CHAINS...")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(DesignSystem.muted)
+            } else if let picks = viewModel.liveChainPicks {
+                optionPickChip("VXX P", picks.vxxPut, accent: DesignSystem.amber)
+                optionPickChip("VXX C", picks.vxxCall, accent: DesignSystem.vwap)
+                optionPickChip("SPY P", picks.spyPut, accent: DesignSystem.short)
+                optionPickChip("SPY C", picks.spyCall, accent: DesignSystem.long)
+                if let note = picks.statusNote, picks.isEmpty {
+                    Text(note)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(DesignSystem.muted)
+                        .lineLimit(1)
+                }
+            } else {
+                Text("CONNECT SCHWAB LIVE FOR AUTO OPTIONS")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundColor(DesignSystem.faint)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(DesignSystem.bg)
+    }
+
+    @ViewBuilder
+    private func optionPickChip(_ label: String, _ pick: ContractSuggestion?, accent: Color) -> some View {
+        if let pick {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(accent)
+                Text(String(format: "$%.0f · %.2fΔ · $%.2f", pick.contract.strike, abs(pick.contract.delta), pick.contract.ask))
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(DesignSystem.text2)
+            }
+        }
     }
 
     private func stripMetric(_ label: String, _ value: String, accent: Color) -> some View {
@@ -524,6 +576,19 @@ struct PromptHistoryRecord: Identifiable {
     let timestamp: Date
 }
 
+// MARK: - Live Chain Comparison
+struct LiveChainComparison {
+    let vxxPut: ContractSuggestion?
+    let vxxCall: ContractSuggestion?
+    let spyPut: ContractSuggestion?
+    let spyCall: ContractSuggestion?
+    let statusNote: String?
+
+    var isEmpty: Bool {
+        vxxPut == nil && vxxCall == nil && spyPut == nil && spyCall == nil
+    }
+}
+
 // MARK: - View Model
 @MainActor
 class PromptCoachViewModel: ObservableObject {
@@ -533,6 +598,8 @@ class PromptCoachViewModel: ObservableObject {
     @Published var promptHistory: [PromptHistoryRecord] = []
     @Published var manualDataEntry: MarketDataEntry?
     @Published var postTradeAnalysisPrompt: String? = nil
+    @Published var liveChainPicks: LiveChainComparison? = nil
+    @Published var isLoadingChains: Bool = false
 
     private let promptLibrary = PromptLibrary.shared
     private let journal = TradeJournal.shared
@@ -561,6 +628,7 @@ class PromptCoachViewModel: ObservableObject {
         checkActivePrompt()
         checkConditionalPrompts()
         refreshPostTradePrompt()
+        await loadLiveChainPicks()
 
         monitoringTask?.cancel()
         monitoringTask = Task {
@@ -572,6 +640,59 @@ class PromptCoachViewModel: ObservableObject {
                 checkConditionalPrompts()
             }
         }
+    }
+
+    func loadLiveChainPicks() async {
+        guard AppConfig.Schwab.hasOAuthTokens else { return }
+        guard !isLoadingChains else { return }
+        isLoadingChains = true
+        defer { isLoadingChains = false }
+
+        let availability = OptionSelector.chainAvailability(symbol: "VXX")
+        if case .closedFrozenChain(let reason) = availability {
+            liveChainPicks = LiveChainComparison(
+                vxxPut: nil, vxxCall: nil, spyPut: nil, spyCall: nil, statusNote: reason
+            )
+            return
+        }
+
+        let ratio = manualDataEntry?.ratio ?? 0
+        let vxxTier = ratio >= StrategySpec.minimumRatioForEntry
+            ? StrategySpec.tier(forRatio: ratio)
+            : StrategySpec.tier(forRatio: StrategySpec.minimumRatioForEntry)
+        let mult = manualDataEntry?.timeWindow.positionSizeMultiplier ?? 1.0
+        let vxxBudget = max(Double(vxxTier.maxPositionDollars) * max(mult, 0.25), 250)
+        let spyBudget = max(Double(StrategySpec.tier(forRatio: StrategySpec.minimumRatioForEntry).maxPositionDollars) * max(mult, 0.25), 350)
+
+        async let vxxChainTask: OptionsChain? = try? SchwabService.shared.fetchOptionsChain("VXX")
+        async let spyChainTask: OptionsChain? = try? SchwabService.shared.fetchOptionsChain("SPY")
+
+        let vxxChain = await vxxChainTask
+        let spyChain = await spyChainTask
+
+        let vxxPut = vxxChain.flatMap {
+            OptionSelector.suggestWithFallback(side: .put, chain: $0, budget: vxxBudget, isExtendedGTH: availability.isExtendedGTH)
+        }
+        let vxxCall = vxxChain.flatMap {
+            OptionSelector.suggestWithFallback(side: .call, chain: $0, budget: vxxBudget, isExtendedGTH: availability.isExtendedGTH)
+        }
+        let spyPut = spyChain.flatMap {
+            OptionSelector.suggestWithFallback(side: .put, chain: $0, budget: spyBudget, isExtendedGTH: availability.isExtendedGTH)
+        }
+        let spyCall = spyChain.flatMap {
+            OptionSelector.suggestWithFallback(side: .call, chain: $0, budget: spyBudget, isExtendedGTH: availability.isExtendedGTH)
+        }
+
+        let note: String? = (vxxChain == nil && spyChain == nil)
+            ? "Unable to fetch live Schwab chains right now."
+            : nil
+        liveChainPicks = LiveChainComparison(
+            vxxPut: vxxPut,
+            vxxCall: vxxCall,
+            spyPut: spyPut,
+            spyCall: spyCall,
+            statusNote: note
+        )
     }
 
     func loadTodayPrompts() {
@@ -648,12 +769,17 @@ class PromptCoachViewModel: ObservableObject {
         ]
         if let snap = snapshot {
             let lead = snap.divergencePoints >= 0 ? "VXX outpacing VIX" : "VIX outpacing VXX"
-            lines.append(String(format: "- Divergence: VXX %+.2f%% vs VIX %+.2f%% (%@ by %+.2fpp)", snap.vxxPctChange, snap.vixPctChange, lead, snap.divergencePoints))
+            lines.append(String(format: "- VXX/VIX Divergence: VXX %+.2f%% vs VIX %+.2f%% (%@ by %+.2fpp)", snap.vxxPctChange, snap.vixPctChange, lead, snap.divergencePoints))
+            if snap.spyPrice > 0 {
+                let spyVol = LiveTapeService.volumePercent(from: snap.spyCandles, now: snap.timestamp)
+                let spyPat = snap.spyPatternSummary ?? "none"
+                lines.append(String(format: "- SPY: $%.2f (%+.2f%%) · VWAP $%.2f · Vol %.0f%% · Pattern: %@", snap.spyPrice, snap.spyPctChange, snap.spyVwap, spyVol, spyPat))
+            }
         }
         if entry.vwapValue > 0 {
-            lines.append(String(format: "- VWAP: $%.2f (%@)", entry.vwapValue, entry.vwapPosition.shortName))
+            lines.append(String(format: "- VXX VWAP: $%.2f (%@)", entry.vwapValue, entry.vwapPosition.shortName))
         } else {
-            lines.append("- VWAP: \(entry.vwapPosition.shortName)")
+            lines.append("- VXX VWAP: \(entry.vwapPosition.shortName)")
         }
 
         let patternLabel = entry.patternConfirmed
@@ -662,20 +788,54 @@ class PromptCoachViewModel: ObservableObject {
 
         lines.append(contentsOf: [
             "",
-            "FIVE-GATE ORDER OF ATTACK:",
+            "FIVE-GATE ORDER OF ATTACK (VXX):",
             "1. Volume: \(Int(entry.volumePercent))% (need ≥\(reqVol)%) → \(volPass ? "PASS" : "FAIL")",
             "2. Window: \(entry.timeWindow.displayName) → \(winPass ? "PASS" : "FAIL")",
             "3. VXX/VIX Ratio: \(String(format: "%.3f", entry.ratio)) (need ≥\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))) → \(ratioPass ? "PASS" : "FAIL")",
             "4. VWAP / Key Level: \(entry.keyLevelConfirmed ? "CONFIRMED" : "NOT CONFIRMED") → \(entry.keyLevelConfirmed ? "PASS" : "FAIL")",
-            "5. Pattern: \(patternLabel) → \(entry.patternConfirmed ? "PASS" : "FAIL")",
+            "5. Pattern: \(patternLabel) → \(entry.patternConfirmed ? "PASS" : "FAIL")"
+        ])
+
+        if let picks = liveChainPicks {
+            lines.append("")
+            lines.append("BEST LIVE OPTIONS CANDIDATES (ANY DIRECTION):")
+            if picks.isEmpty {
+                lines.append("- \(picks.statusNote ?? "No contracts matched Δ/DTE/spread/budget filters.")")
+            } else {
+                if let p = picks.vxxPut  { lines.append("- VXX PUT  (fade):    \(formatOptionLine(p))") }
+                if let c = picks.vxxCall { lines.append("- VXX CALL (spike):   \(formatOptionLine(c))") }
+                if let p = picks.spyPut  { lines.append("- SPY PUT  (bearish): \(formatOptionLine(p))") }
+                if let c = picks.spyCall { lines.append("- SPY CALL (bullish): \(formatOptionLine(c))") }
+            }
+        }
+
+        lines.append(contentsOf: [
             "",
-            "GIVE ME A 4-LINE VERDICT:",
-            "1. GO or NO-GO right now?",
-            "2. Which single gate or divergence factor is the strongest edge or biggest red flag?",
-            "3. If NO-GO, what exact condition must change before I touch this?",
-            "4. If GO, what invalidates the fade immediately?"
+            "GIVE ME A CRISP 4-PART VERDICT:",
+            "1. GO or NO-GO right now? (Do not force a trade if the edge isn't there.)",
+            "2. QUICK COMPARISON OF BEST TRADE (VXX Put vs VXX Call vs SPY Put vs SPY Call): rank the top 1-2 contracts by setup edge, spread/liquidity, and risk/reward — or state NO TRADE.",
+            "3. If NO-GO, what exact trigger upgrades the #1 candidate to a real entry?",
+            "4. For the #1 candidate, what is the exact invalidation / stop level?"
         ])
         return lines.joined(separator: "\n")
+    }
+
+    private func formatOptionLine(_ pick: ContractSuggestion) -> String {
+        let side = pick.contract.type == .put ? "PUT" : "CALL"
+        let band = pick.isDocFallback ? " [1-10d]" : ""
+        return String(
+            format: "$%.0f %@ (%@) · %dd · Δ %.2f · ask $%.2f × %d ($%.0f) · spread %.1f%%%@",
+            pick.contract.strike,
+            side,
+            pick.tosOptionSymbol,
+            pick.daysToExpiration,
+            pick.contract.delta,
+            pick.contract.ask,
+            pick.contractCount,
+            pick.estimatedCost,
+            pick.spreadPercent * 100,
+            band
+        )
     }
 
     func generatePromptWithLiveData(_ prompt: TradingPrompt, snapshot: LiveTapeService.LiveSnapshot?) -> String {
@@ -782,6 +942,7 @@ class PromptCoachViewModel: ObservableObject {
         checkActivePrompt()
         checkConditionalPrompts()
         refreshPostTradePrompt()
+        Task { await loadLiveChainPicks() }
     }
 
     deinit {
