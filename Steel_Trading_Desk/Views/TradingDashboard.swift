@@ -937,9 +937,10 @@ private struct VXXStrategyState {
     var patternDetail: String {
         guard let entry else { return "—" }
         if entry.patternConfirmed {
+            let label = liveSnapshot?.detectedPatternSummary ?? "Confirmed"
             return entry.arrowSignal == .none
-                ? "Confirmed"
-                : "Confirmed · \(entry.arrowSignal.displayName)"
+                ? label
+                : "\(label) · \(entry.arrowSignal.displayName)"
         }
         return "Waiting"
     }
@@ -2161,6 +2162,7 @@ private struct ChartCenterView: View {
     @State private var showPatterns = true
     @State private var showVolume = true
     @State private var showRatio = true
+    @State private var hoveredCandle: Candle?
 
     // 1D deliberately excluded: LiveTapeService only carries today's 1-minute
     // bars (LiveSnapshot.vxxCandles), never multi-day daily candles, so a
@@ -2173,13 +2175,16 @@ private struct ChartCenterView: View {
     var body: some View {
         VStack(spacing: 0) {
             chartToolbar
+            if let series = currentSeries, !series.candles.isEmpty {
+                MacChartReadoutStrip(series: series, hovered: hoveredCandle)
+            }
             ZStack {
                 DesignSystem.bg
                 placeholder
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if showVolume, let series = currentSeries, !series.candles.isEmpty {
-                PhoneVolumePanel(series: series)
+                PhoneVolumePanel(series: series, selectedTimestamp: hoveredCandle?.timestamp)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .frame(height: 108)
@@ -2187,7 +2192,11 @@ private struct ChartCenterView: View {
                     .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .top)
             }
             if showRatio, let series = currentSeries, !series.candles.isEmpty {
-                RatioDivergencePanel(series: series, snapshot: liveTape.lastSnapshot)
+                RatioDivergencePanel(
+                    series: series,
+                    snapshot: liveTape.lastSnapshot,
+                    selectedTimestamp: hoveredCandle?.timestamp
+                )
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .frame(height: 104)
@@ -2197,6 +2206,9 @@ private struct ChartCenterView: View {
             chartFooter
         }
         .background(DesignSystem.bg)
+        .onChange(of: selectedTimeframe) { _, _ in
+            hoveredCandle = nil
+        }
     }
 
     private var chartToolbar: some View {
@@ -2294,9 +2306,11 @@ private struct ChartCenterView: View {
                 showAxisLabels: true,
                 windowStripeOpacity: 0.10,
                 showPatternMarkers: showPatterns,
+                enableSelection: true,
                 showVWAP: showVWAP,
                 showSMA20: showSMA20,
-                showSMA50: showSMA50
+                showSMA50: showSMA50,
+                selectedCandle: $hoveredCandle
             )
             .padding(12)
         } else {
@@ -2308,10 +2322,21 @@ private struct ChartCenterView: View {
         let bars = liveTape.lastSnapshot?.vxxCandles ?? []
         guard AppConfig.Schwab.hasOAuthTokens, !bars.isEmpty else { return nil }
         let bucket = Self.timeframeBuckets[selectedTimeframe] ?? 300
+        let snap = liveTape.lastSnapshot
+        let vxxPrev = snap.flatMap { s -> Double? in
+            let denom = 1.0 + s.vxxPctChange / 100.0
+            return denom > 0 ? s.vxxPrice / denom : nil
+        }
+        let vixPrev = snap.flatMap { s -> Double? in
+            let denom = 1.0 + s.vixPctChange / 100.0
+            return denom > 0 ? s.vixPrice / denom : nil
+        }
         return PhoneChartSeries.build(
             from: bars,
-            vixRaw: liveTape.lastSnapshot?.vixCandles ?? [],
-            fallbackVix: liveTape.lastSnapshot?.vixPrice ?? 0,
+            vixRaw: snap?.vixCandles ?? [],
+            fallbackVix: snap?.vixPrice ?? 0,
+            vxxPrevClose: vxxPrev,
+            vixPrevClose: vixPrev,
             bucketSeconds: bucket
         )
     }
@@ -3167,6 +3192,7 @@ private struct PhoneChartSeries {
     let sma20: [(Date, Double)]
     let sma50: [(Date, Double)]
     let ratioPoints: [(Date, Double)]
+    let divergencePoints: [(Date, Double)]
     let priceLow: Double
     let priceHigh: Double
     let tradingWindows: [(start: Date, end: Date, label: String)]
@@ -3177,6 +3203,8 @@ private struct PhoneChartSeries {
         from raw: [Candle],
         vixRaw: [Candle] = [],
         fallbackVix: Double = 0,
+        vxxPrevClose: Double? = nil,
+        vixPrevClose: Double? = nil,
         bucketSeconds: TimeInterval
     ) -> PhoneChartSeries {
         let bars = bucketSeconds > 60 ? raw.aggregated(bucketSeconds: bucketSeconds) : raw
@@ -3186,7 +3214,13 @@ private struct PhoneChartSeries {
         let sma50 = sma(candles, period: 50)
 
         let vixBars = bucketSeconds > 60 ? vixRaw.aggregated(bucketSeconds: bucketSeconds) : vixRaw
-        let ratioPoints = buildRatioSeries(vxxCandles: candles, vixCandles: vixBars, fallbackVix: fallbackVix)
+        let (ratioPoints, divergencePoints) = buildRatioAndDivergenceSeries(
+            vxxCandles: candles,
+            vixCandles: vixBars,
+            fallbackVix: fallbackVix,
+            vxxPrevClose: vxxPrevClose,
+            vixPrevClose: vixPrevClose
+        )
 
         let allLows = candles.map(\.low)
         let allHighs = candles.map(\.high)
@@ -3235,6 +3269,7 @@ private struct PhoneChartSeries {
             sma20: sma20,
             sma50: sma50,
             ratioPoints: ratioPoints,
+            divergencePoints: divergencePoints,
             priceLow: low - pad,
             priceHigh: high + pad,
             tradingWindows: windows,
@@ -3244,17 +3279,24 @@ private struct PhoneChartSeries {
     }
 
     /// Pairs each visible VXX bar with the matching (or nearest prior) $VIX bar
-    /// to plot the ThinkOrSwim-style intraday VXX/VIX ratio curve.
-    private static func buildRatioSeries(
+    /// to plot both the intraday VXX/VIX ratio curve and the VXX% − VIX%
+    /// divergence spread (in percentage points).
+    private static func buildRatioAndDivergenceSeries(
         vxxCandles: [Candle],
         vixCandles: [Candle],
-        fallbackVix: Double
-    ) -> [(Date, Double)] {
-        guard !vxxCandles.isEmpty else { return [] }
+        fallbackVix: Double,
+        vxxPrevClose: Double?,
+        vixPrevClose: Double?
+    ) -> (ratio: [(Date, Double)], divergence: [(Date, Double)]) {
+        guard !vxxCandles.isEmpty else { return ([], []) }
         let sortedVix = vixCandles.sorted { $0.timestamp < $1.timestamp }
         var vixIdx = 0
         var lastKnownVix: Double = sortedVix.first?.close ?? fallbackVix
-        var out: [(Date, Double)] = []
+        let vxxAnchor = (vxxPrevClose ?? 0) > 0 ? vxxPrevClose! : (vxxCandles.first?.open ?? 0)
+        let vixAnchor = (vixPrevClose ?? 0) > 0 ? vixPrevClose! : (sortedVix.first?.open ?? fallbackVix)
+
+        var ratioOut: [(Date, Double)] = []
+        var divOut: [(Date, Double)] = []
         for c in vxxCandles {
             while vixIdx < sortedVix.count && sortedVix[vixIdx].timestamp <= c.timestamp {
                 if sortedVix[vixIdx].close > 0 {
@@ -3264,10 +3306,15 @@ private struct PhoneChartSeries {
             }
             let denom = lastKnownVix > 0 ? lastKnownVix : fallbackVix
             if denom > 0 {
-                out.append((c.timestamp, c.close / denom))
+                ratioOut.append((c.timestamp, c.close / denom))
+            }
+            if vxxAnchor > 0, vixAnchor > 0, denom > 0 {
+                let vxxPct = ((c.close - vxxAnchor) / vxxAnchor) * 100
+                let vixPct = ((denom - vixAnchor) / vixAnchor) * 100
+                divOut.append((c.timestamp, vxxPct - vixPct))
             }
         }
-        return out
+        return (ratioOut, divOut)
     }
 
     /// The 3 ToS windows expressed as absolute Date ranges in the reference date's
@@ -3372,10 +3419,13 @@ private struct PhoneCandleChart: View {
                 .foregroundStyle(DesignSystem.amber.opacity(windowStripeOpacity))
             }
 
-            // Selected-candle vertical guide (only when something is picked)
+            // Selected-candle crosshair guides (vertical time + horizontal close)
             if enableSelection, let sel = selectedCandle {
                 RuleMark(x: .value("Selected", sel.timestamp))
                     .foregroundStyle(DesignSystem.text.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                RuleMark(y: .value("SelectedPrice", sel.close))
+                    .foregroundStyle(DesignSystem.text.opacity(0.28))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
             }
 
@@ -3510,6 +3560,18 @@ private struct PhoneCandleChart: View {
             Rectangle()
                 .fill(Color.clear)
                 .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let location):
+                        let origin: CGPoint = proxy.plotFrame.map { geo[$0].origin } ?? .zero
+                        let xInPlot = location.x - origin.x
+                        if let date: Date = proxy.value(atX: xInPlot) {
+                            selectedCandle = nearestCandle(to: date)
+                        }
+                    case .ended:
+                        selectedCandle = nil
+                    }
+                }
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
@@ -3892,6 +3954,7 @@ private struct PhoneChartSheet: View {
 
 private struct PhoneVolumePanel: View {
     let series: PhoneChartSeries
+    var selectedTimestamp: Date? = nil
 
     private var lastPercent: Double {
         guard let last = series.candles.last, series.avgVolume > 0 else { return 0 }
@@ -3949,6 +4012,12 @@ private struct PhoneVolumePanel: View {
                         .foregroundStyle(DesignSystem.amber.opacity(0.65))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                 }
+
+                if let selectedTimestamp {
+                    RuleMark(x: .value("Selected", selectedTimestamp))
+                        .foregroundStyle(DesignSystem.text.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                }
             }
             .chartYScale(domain: 0...yMax)
             .chartXAxis(.hidden)
@@ -3982,8 +4051,15 @@ private struct PhoneVolumePanel: View {
 // RAW READ.
 
 private struct RatioDivergencePanel: View {
+    enum PanelMode: String, CaseIterable {
+        case ratio = "RATIO"
+        case divergence = "DIV"
+    }
+
     let series: PhoneChartSeries
     let snapshot: LiveTapeService.LiveSnapshot?
+    var selectedTimestamp: Date? = nil
+    @State private var mode: PanelMode = .ratio
 
     private var currentRatio: Double {
         if let r = snapshot?.ratio, r > 0 { return r }
@@ -4000,13 +4076,21 @@ private struct RatioDivergencePanel: View {
         return DesignSystem.short
     }
 
-    private var yDomain: ClosedRange<Double> {
+    private var ratioDomain: ClosedRange<Double> {
         let values = series.ratioPoints.map(\.1)
         let dataMin = values.min() ?? currentRatio
         let dataMax = values.max() ?? currentRatio
         let lo = max(0.5, min(dataMin - 0.03, 1.42))
         let hi = max(dataMax + 0.03, 1.64)
         return lo...hi
+    }
+
+    private var divergenceDomain: ClosedRange<Double> {
+        let values = series.divergencePoints.map(\.1)
+        let dataMin = values.min() ?? 0
+        let dataMax = values.max() ?? 0
+        let maxAbs = max(abs(dataMin), abs(dataMax), 0.75) * 1.15
+        return (-maxAbs)...maxAbs
     }
 
     var body: some View {
@@ -4016,6 +4100,26 @@ private struct RatioDivergencePanel: View {
                     .font(DesignSystem.Typography.labelFont)
                     .tracking(1.6)
                     .foregroundColor(DesignSystem.vwap)
+
+                HStack(spacing: 2) {
+                    ForEach(PanelMode.allCases, id: \.self) { m in
+                        Button {
+                            mode = m
+                        } label: {
+                            Text(m.rawValue)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(mode == m ? .black : DesignSystem.muted)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(mode == m ? DesignSystem.vwap : Color.clear)
+                                .overlay(
+                                    Rectangle().stroke(mode == m ? Color.clear : DesignSystem.hairline, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
 
                 Text(currentRatio > 0 ? String(format: "%.3f", currentRatio) : "—")
                     .font(DesignSystem.Typography.captionFont)
@@ -4035,48 +4139,126 @@ private struct RatioDivergencePanel: View {
                 }
             }
 
-            Chart {
-                // Premium fade zone (>= 1.60) subtle green band — matches ToS AddCloud
-                if let first = series.ratioPoints.first?.0, let last = series.ratioPoints.last?.0, first < last {
-                    RectangleMark(
-                        xStart: .value("Start", first),
-                        xEnd: .value("End", last),
-                        yStart: .value("Premium", 1.60),
-                        yEnd: .value("Top", yDomain.upperBound)
-                    )
-                    .foregroundStyle(DesignSystem.long.opacity(0.10))
+            if mode == .ratio {
+                ratioChart
+            } else {
+                divergenceChart
+            }
+        }
+    }
+
+    private var ratioChart: some View {
+        Chart {
+            // Premium fade zone (>= 1.60) subtle green band — matches ToS AddCloud
+            if let first = series.ratioPoints.first?.0, let last = series.ratioPoints.last?.0, first < last {
+                RectangleMark(
+                    xStart: .value("Start", first),
+                    xEnd: .value("End", last),
+                    yStart: .value("Premium", 1.60),
+                    yEnd: .value("Top", ratioDomain.upperBound)
+                )
+                .foregroundStyle(DesignSystem.long.opacity(0.10))
+            }
+
+            RuleMark(y: .value("1.45 Min", 1.45))
+                .foregroundStyle(DesignSystem.amber.opacity(0.65))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .annotation(position: .bottom, alignment: .trailing, spacing: 1) {
+                    Text("1.45 MIN")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(DesignSystem.amber)
                 }
 
-                RuleMark(y: .value("1.45 Min", 1.45))
-                    .foregroundStyle(DesignSystem.amber.opacity(0.65))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                RuleMark(y: .value("1.60 Premium", 1.60))
-                    .foregroundStyle(DesignSystem.long.opacity(0.75))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                ForEach(series.ratioPoints, id: \.0) { point in
-                    LineMark(
-                        x: .value("Time", point.0),
-                        y: .value("Ratio", point.1)
-                    )
-                    .foregroundStyle(DesignSystem.vwap)
-                    .lineStyle(StrokeStyle(lineWidth: 1.6))
+            RuleMark(y: .value("1.60 Premium", 1.60))
+                .foregroundStyle(DesignSystem.long.opacity(0.75))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .annotation(position: .top, alignment: .trailing, spacing: 1) {
+                    Text("1.60 PREM")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(DesignSystem.long)
                 }
+
+            ForEach(series.ratioPoints, id: \.0) { point in
+                LineMark(
+                    x: .value("Time", point.0),
+                    y: .value("Ratio", point.1)
+                )
+                .foregroundStyle(DesignSystem.vwap)
+                .lineStyle(StrokeStyle(lineWidth: 1.6))
             }
-            .chartYScale(domain: yDomain)
-            .chartXAxis(.hidden)
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
-                    AxisGridLine().foregroundStyle(DesignSystem.hairline.opacity(0.4))
-                    AxisValueLabel()
-                        .font(DesignSystem.Typography.labelFont)
-                        .foregroundStyle(DesignSystem.muted)
+
+            if let selectedTimestamp {
+                RuleMark(x: .value("Selected", selectedTimestamp))
+                    .foregroundStyle(DesignSystem.text.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+            }
+        }
+        .chartYScale(domain: ratioDomain)
+        .chartXAxis(.hidden)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine().foregroundStyle(DesignSystem.hairline.opacity(0.4))
+                AxisValueLabel()
+                    .font(DesignSystem.Typography.labelFont)
+                    .foregroundStyle(DesignSystem.muted)
+            }
+        }
+        .chartPlotStyle { plot in
+            plot.background(DesignSystem.bg)
+        }
+    }
+
+    private var divergenceChart: some View {
+        Chart {
+            RuleMark(y: .value("Zero", 0.0))
+                .foregroundStyle(DesignSystem.hairline)
+                .lineStyle(StrokeStyle(lineWidth: 1))
+
+            RuleMark(y: .value("VXX Out", 0.5))
+                .foregroundStyle(DesignSystem.amber.opacity(0.65))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .annotation(position: .top, alignment: .trailing, spacing: 1) {
+                    Text("+0.5pp VXX")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(DesignSystem.amber)
                 }
+
+            RuleMark(y: .value("VIX Out", -0.5))
+                .foregroundStyle(DesignSystem.short.opacity(0.65))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .annotation(position: .bottom, alignment: .trailing, spacing: 1) {
+                    Text("-0.5pp VIX")
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(DesignSystem.short)
+                }
+
+            ForEach(series.divergencePoints, id: \.0) { point in
+                LineMark(
+                    x: .value("Time", point.0),
+                    y: .value("Div", point.1)
+                )
+                .foregroundStyle(DesignSystem.amber)
+                .lineStyle(StrokeStyle(lineWidth: 1.6))
             }
-            .chartPlotStyle { plot in
-                plot.background(DesignSystem.bg)
+
+            if let selectedTimestamp {
+                RuleMark(x: .value("Selected", selectedTimestamp))
+                    .foregroundStyle(DesignSystem.text.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
             }
+        }
+        .chartYScale(domain: divergenceDomain)
+        .chartXAxis(.hidden)
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine().foregroundStyle(DesignSystem.hairline.opacity(0.4))
+                AxisValueLabel()
+                    .font(DesignSystem.Typography.labelFont)
+                    .foregroundStyle(DesignSystem.muted)
+            }
+        }
+        .chartPlotStyle { plot in
+            plot.background(DesignSystem.bg)
         }
     }
 
@@ -4233,6 +4415,100 @@ private extension Text {
             .font(DesignSystem.Typography.labelFont)
             .tracking(1.0)
             .foregroundColor(DesignSystem.faint)
+    }
+}
+
+// MARK: Mac Chart Crosshair OHLCV Strip
+//
+// Single-line fixed-height instrument bar under the Mac chart toolbar. Shows
+// the hovered candle's exact ET timestamp, O/H/L/C, volume, vol%, VWAP,
+// VXX/VIX ratio, and any detected pattern — falling back to the latest live
+// bar when the cursor is off the chart so there's zero layout jump.
+
+private struct MacChartReadoutStrip: View {
+    let series: PhoneChartSeries
+    let hovered: Candle?
+
+    private var active: Candle? {
+        hovered ?? series.candles.last
+    }
+
+    private var vwapAtActive: Double? {
+        guard let c = active else { return nil }
+        return series.vwap.first(where: { $0.0 == c.timestamp })?.1
+    }
+
+    private var ratioAtActive: Double? {
+        guard let c = active else { return nil }
+        return series.ratioPoints.first(where: { $0.0 == c.timestamp })?.1
+    }
+
+    private var patternAtActive: CandlestickPattern? {
+        guard let c = active else { return nil }
+        return series.patterns.first(where: { $0.candle.timestamp == c.timestamp })?.pattern
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let c = active {
+                Text(Self.timeFormatter.string(from: c.timestamp))
+                    .foregroundColor(hovered != nil ? DesignSystem.amber : DesignSystem.muted)
+                item("O", String(format: "%.2f", c.open))
+                item("H", String(format: "%.2f", c.high), accent: DesignSystem.long)
+                item("L", String(format: "%.2f", c.low), accent: DesignSystem.short)
+                item("C", String(format: "%.2f", c.close), accent: c.isBullish ? DesignSystem.long : DesignSystem.short)
+                item("V", Self.compactVolume(c.volume))
+                if series.avgVolume > 0 {
+                    let pct = Double(c.volume) / series.avgVolume * 100
+                    item("VOL%", String(format: "%.0f%%", pct), accent: pct >= 200 ? DesignSystem.amber : DesignSystem.text2)
+                }
+                if let vwap = vwapAtActive {
+                    item("VWAP", String(format: "%.2f", vwap), accent: DesignSystem.vwap)
+                }
+                if let ratio = ratioAtActive {
+                    item("R", String(format: "%.3f", ratio), accent: ratio >= 1.45 ? DesignSystem.long : DesignSystem.text2)
+                }
+                if let pat = patternAtActive {
+                    Text(pat.type.rawValue.uppercased())
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(pat.type.tradingBias == .bearish ? DesignSystem.short : (pat.type.tradingBias == .bullish ? DesignSystem.long : DesignSystem.amber))
+                }
+            }
+            Spacer(minLength: 0)
+            if hovered == nil {
+                Text("HOVER BAR TO INSPECT")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundColor(DesignSystem.faint)
+            }
+        }
+        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        .padding(.horizontal, 14)
+        .frame(height: 24)
+        .background(DesignSystem.bg)
+        .overlay(Rectangle().fill(DesignSystem.hairline).frame(height: 1), alignment: .bottom)
+    }
+
+    private func item(_ label: String, _ value: String, accent: Color = DesignSystem.text) -> some View {
+        HStack(spacing: 3) {
+            Text(label).foregroundColor(DesignSystem.muted)
+            Text(value).foregroundColor(accent)
+        }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        f.timeZone = TimeZone(identifier: "America/New_York")
+        return f
+    }()
+
+    private static func compactVolume(_ v: Int) -> String {
+        if v >= 1_000_000 { return String(format: "%.2fM", Double(v) / 1_000_000) }
+        if v >= 1_000 { return String(format: "%.1fK", Double(v) / 1_000) }
+        return "\(v)"
     }
 }
 

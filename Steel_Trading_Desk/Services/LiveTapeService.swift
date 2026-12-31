@@ -37,6 +37,7 @@ final class LiveTapeService: ObservableObject {
         let vxxAsk: Double
         let vxxCandles: [Candle]      // today's 1m bars from the provider
         let vixCandles: [Candle]      // today's $VIX 1m bars for intraday ratio & divergence chart
+        let detectedPatternSummary: String? // e.g. "Shooting Star · 5m" when Gate 5 fires
         let timestamp: Date
 
         // Bid/ask moves on essentially every real quote tick, unlike the
@@ -135,7 +136,7 @@ final class LiveTapeService: ObservableObject {
             MarketDataService.shared.updateQuoteCache(vxx)
             MarketDataService.shared.updateQuoteCache(vix)
 
-            let entry = composeEntry(vxx: vxx, vix: vix)
+            let (entry, detectedPatternSummary) = composeEntry(vxx: vxx, vix: vix)
             persist(entry)
             lastSnapshot = LiveSnapshot(
                 vxxPrice: vxx.price,
@@ -148,6 +149,7 @@ final class LiveTapeService: ObservableObject {
                 vxxAsk: vxx.ask,
                 vxxCandles: vxx.recentCandles,
                 vixCandles: vix.recentCandles,
+                detectedPatternSummary: detectedPatternSummary,
                 timestamp: Date()
             )
             lastTickAt = Date()
@@ -223,7 +225,7 @@ final class LiveTapeService: ObservableObject {
         return formingPct
     }
 
-    private func composeEntry(vxx: Quote, vix: Quote) -> MarketDataEntry {
+    private func composeEntry(vxx: Quote, vix: Quote) -> (MarketDataEntry, String?) {
         let previous: MarketDataEntry? = loadPrevious()
         let now = Date()
 
@@ -241,7 +243,7 @@ final class LiveTapeService: ObservableObject {
         let volumePercent = Self.volumePercent(from: vxx.recentCandles, now: now)
         let live = Self.liveGateReadout(candles: vxx.recentCandles, price: vxx.price, sessionVWAP: vxx.vwap, now: now)
 
-        return MarketDataEntry(
+        let entry = MarketDataEntry(
             instrument: .vxx,
             price: vxx.price,
             vixLevel: vix.price,
@@ -255,12 +257,26 @@ final class LiveTapeService: ObservableObject {
             newsRisk: previous?.newsRisk ?? .none,
             timestamp: Date()
         )
+        return (entry, live.detectedPatternSummary)
     }
 
     struct LiveGateReadout {
         let patternConfirmed: Bool
         let keyLevelConfirmed: Bool
         let arrowSignal: ArrowSignalInput
+        let detectedPatternSummary: String?
+
+        init(
+            patternConfirmed: Bool,
+            keyLevelConfirmed: Bool,
+            arrowSignal: ArrowSignalInput,
+            detectedPatternSummary: String? = nil
+        ) {
+            self.patternConfirmed = patternConfirmed
+            self.keyLevelConfirmed = keyLevelConfirmed
+            self.arrowSignal = arrowSignal
+            self.detectedPatternSummary = detectedPatternSummary
+        }
     }
 
     // Real pattern/key-level/arrow detection off the same live candles
@@ -288,27 +304,32 @@ final class LiveTapeService: ObservableObject {
         let recognizer = PatternRecognizer()
 
         // 1. Pattern confirmation (5m primary + 1m precision, completed + forming bar within recency window).
-        let has5mPattern: Bool = {
-            guard fiveMinBars.count >= 4 else { return false }
+        let latest5mHit: CandlestickPattern? = {
+            guard fiveMinBars.count >= 4 else { return nil }
             let avg5mVol = Int(IndicatorCalculator.calculateVolumeAverage(candles: Array(fiveMinBars.dropLast()), period: 30))
-            guard avg5mVol > 0 else { return false }
-            let hits = recognizer.detectPatternsAcrossSeries(candles: fiveMinBars, averageVolume: avg5mVol)
-                .filter { $0.pattern.type.tradingBias != .bullish }
+            guard avg5mVol > 0 else { return nil }
             let recentCutoff = now.addingTimeInterval(-450) // covers forming 5m bar + just-closed 5m bar (2.5m grace)
-            return hits.contains { $0.candle.timestamp >= recentCutoff }
+            return recognizer.detectPatternsAcrossSeries(candles: fiveMinBars, averageVolume: avg5mVol)
+                .filter { $0.pattern.type.tradingBias != .bullish && $0.candle.timestamp >= recentCutoff }
+                .last?.pattern
         }()
 
-        let has1mPattern: Bool = {
-            guard candles.count >= 6 else { return false }
+        let latest1mHit: CandlestickPattern? = {
+            guard candles.count >= 6 else { return nil }
             let avg1mVol = Int(IndicatorCalculator.calculateVolumeAverage(candles: Array(candles.dropLast()), period: 30))
-            guard avg1mVol > 0 else { return false }
-            let hits = recognizer.detectPatternsAcrossSeries(candles: candles, averageVolume: avg1mVol)
-                .filter { $0.pattern.type.tradingBias != .bullish }
+            guard avg1mVol > 0 else { return nil }
             let recentCutoff = now.addingTimeInterval(-150) // covers forming 1m bar + prior closed 1m bar
-            return hits.contains { $0.candle.timestamp >= recentCutoff }
+            return recognizer.detectPatternsAcrossSeries(candles: candles, averageVolume: avg1mVol)
+                .filter { $0.pattern.type.tradingBias != .bullish && $0.candle.timestamp >= recentCutoff }
+                .last?.pattern
         }()
 
-        let hasPattern = has5mPattern || has1mPattern
+        let hasPattern = (latest5mHit != nil) || (latest1mHit != nil)
+        let detectedPatternSummary: String? = {
+            if let hit5m = latest5mHit { return "\(hit5m.type.rawValue) · 5m" }
+            if let hit1m = latest1mHit { return "\(hit1m.type.rawValue) · 1m" }
+            return nil
+        }()
 
         // 2. Key-level confirmation (honors every level stated in the ToS setup doc & UI copy:
         //    pivot S/R, 50 SMA / 20 SMA, VWAP or >=0.75% over-VWAP extension, session spike high,
@@ -347,7 +368,12 @@ final class LiveTapeService: ObservableObject {
             || nearWholeDollarStrike
 
         guard let indicators = activeIndicators else {
-            return LiveGateReadout(patternConfirmed: hasPattern, keyLevelConfirmed: keyLevel, arrowSignal: .none)
+            return LiveGateReadout(
+                patternConfirmed: hasPattern,
+                keyLevelConfirmed: keyLevel,
+                arrowSignal: .none,
+                detectedPatternSummary: detectedPatternSummary
+            )
         }
 
         let seriesForPrev = ind5m != nil ? fiveMinBars : candles
@@ -367,7 +393,12 @@ final class LiveTapeService: ObservableObject {
         case nil: arrowInput = .none
         }
 
-        return LiveGateReadout(patternConfirmed: hasPattern, keyLevelConfirmed: keyLevel, arrowSignal: arrowInput)
+        return LiveGateReadout(
+            patternConfirmed: hasPattern,
+            keyLevelConfirmed: keyLevel,
+            arrowSignal: arrowInput,
+            detectedPatternSummary: detectedPatternSummary
+        )
     }
 
     private func loadPrevious() -> MarketDataEntry? {

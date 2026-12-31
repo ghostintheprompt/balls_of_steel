@@ -31,6 +31,7 @@ struct SettingsView: View {
     @State private var schwabCredentialMessage: String?
     @State private var isConnectingSchwab: Bool = false
     @State private var isTestingSchwabFeed: Bool = false
+    @State private var isTestingSchwabChain: Bool = false
     @State private var isConfirmingSchwabCredentialClear: Bool = false
     @State private var isShowingSchwabManualEntry: Bool = false
 
@@ -408,20 +409,32 @@ struct SettingsView: View {
                     .disabled(isTestingSchwabFeed)
                 }
 
-                Button {
-                    if oauthSession.isRunning {
-                        oauthSession.cancel()
-                        schwabCredentialMessage = "Schwab sign-in canceled."
-                    } else {
-                        openSchwabAuthorization()
+                AdaptiveControlRow {
+                    Button {
+                        Task { await testSchwabOptionsChain() }
+                    } label: {
+                        Label(isTestingSchwabChain ? "Checking Chain" : "Test VXX Chain", systemImage: "list.bullet.rectangle")
+                            .frame(maxWidth: .infinity)
                     }
-                } label: {
-                    Label(oauthSession.isRunning ? "Cancel Sign In" : "Renew 7d OAuth Window", systemImage: "key.radiowaves.forward")
-                        .frame(maxWidth: .infinity)
+                    .buttonStyle(.bordered)
+                    .tint(DesignSystem.vwap)
+                    .disabled(isTestingSchwabChain)
+
+                    Button {
+                        if oauthSession.isRunning {
+                            oauthSession.cancel()
+                            schwabCredentialMessage = "Schwab sign-in canceled."
+                        } else {
+                            openSchwabAuthorization()
+                        }
+                    } label: {
+                        Label(oauthSession.isRunning ? "Cancel Sign In" : "Renew 7d OAuth", systemImage: "key.radiowaves.forward")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(schwabRefreshTokenTTLAccent)
+                    .disabled(isConnectingSchwab)
                 }
-                .buttonStyle(.bordered)
-                .tint(schwabRefreshTokenTTLAccent)
-                .disabled(isConnectingSchwab)
             } else {
                 #if os(macOS)
                 VStack(alignment: .leading, spacing: 5) {
@@ -1082,6 +1095,50 @@ struct SettingsView: View {
             schwabCredentialMessage = "Schwab live tape is on."
         }
         NotificationCenter.default.post(name: .schwabCredentialsChanged, object: nil)
+    }
+
+    @MainActor
+    private func testSchwabOptionsChain() async {
+        guard !isTestingSchwabChain else { return }
+        guard AppConfig.Schwab.hasOAuthTokens else {
+            schwabCredentialMessage = "Connect Schwab OAuth first."
+            return
+        }
+
+        isTestingSchwabChain = true
+        defer { isTestingSchwabChain = false }
+
+        let availability = OptionSelector.chainAvailability(symbol: "VXX")
+        do {
+            let chain = try await SchwabService.shared.fetchOptionsChain("VXX")
+            let sampleBudget = Double(StrategySpec.tier(forRatio: StrategySpec.minimumRatioForEntry).maxPositionDollars)
+            if let pick = OptionSelector.suggestWithFallback(
+                side: .put,
+                chain: chain,
+                budget: sampleBudget,
+                isExtendedGTH: availability.isExtendedGTH
+            ) {
+                let band = pick.isDocFallback ? " [1-10d fallback]" : ""
+                schwabCredentialMessage = String(
+                    format: "VXX chain OK (%d puts, %d calls) · Sample: $%.0f PUT (%@) · %dd · Δ %.2f · ask $%.2f × %d ($%.0f)%@",
+                    chain.puts.count,
+                    chain.calls.count,
+                    pick.contract.strike,
+                    pick.tosOptionSymbol,
+                    pick.daysToExpiration,
+                    pick.contract.delta,
+                    pick.contract.ask,
+                    pick.contractCount,
+                    pick.estimatedCost,
+                    band
+                )
+            } else {
+                schwabCredentialMessage = "VXX chain OK (\(chain.puts.count) puts, \(chain.calls.count) calls, underlying \(String(format: "%.2f", chain.underlyingPrice))), but no put matched the Δ/DTE/spread filter."
+            }
+        } catch {
+            // Show Schwab's literal error text verbatim, never a paraphrase.
+            schwabCredentialMessage = "VXX chain failed: \(error.localizedDescription)"
+        }
     }
 
     private func authURLHasBadClientID(_ url: URL) -> Bool {
