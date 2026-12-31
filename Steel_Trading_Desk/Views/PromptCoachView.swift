@@ -786,11 +786,21 @@ class PromptCoachViewModel: ObservableObject {
             ? (snapshot?.detectedPatternSummary ?? "Confirmed")
             : "Waiting (none confirmed)"
 
+        let windowStatusLabel: String = {
+            guard winPass else { return "FAIL" }
+            switch entry.timeWindow {
+            case .open, .afternoonFlex, .close:
+                return "PASS (off-peak, reduced size)"
+            default:
+                return "PASS"
+            }
+        }()
+
         lines.append(contentsOf: [
             "",
             "FIVE-GATE ORDER OF ATTACK (VXX):",
             "1. Volume: \(Int(entry.volumePercent))% (need ≥\(reqVol)%) → \(volPass ? "PASS" : "FAIL")",
-            "2. Window: \(entry.timeWindow.displayName) → \(winPass ? "PASS" : "FAIL")",
+            "2. Window: \(entry.timeWindow.displayName) → \(windowStatusLabel)",
             "3. VXX/VIX Ratio: \(String(format: "%.3f", entry.ratio)) (need ≥\(String(format: "%.2f", StrategySpec.minimumRatioForEntry))) → \(ratioPass ? "PASS" : "FAIL")",
             "4. VWAP / Key Level: \(entry.keyLevelConfirmed ? "CONFIRMED" : "NOT CONFIRMED") → \(entry.keyLevelConfirmed ? "PASS" : "FAIL")",
             "5. Pattern: \(patternLabel) → \(entry.patternConfirmed ? "PASS" : "FAIL")"

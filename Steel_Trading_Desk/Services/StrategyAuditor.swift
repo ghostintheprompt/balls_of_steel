@@ -252,6 +252,7 @@ struct StrategyAuditor {
 
     // MARK: - Volume
 
+    @MainActor
     private static func volumeChecks() -> [AuditResult] {
         var r: [AuditResult] = []
 
@@ -283,6 +284,57 @@ struct StrategyAuditor {
             actual: "\(Int(i.volumeThresholdPercent))%",
             status: i.volumeThresholdPercent == 300 ? .pass : .fail,
             docSource: "vxx_trading_prompts_2026.md / PROMPT 3"
+        ))
+
+        // Closed 5-minute bar regression checks:
+        // Build 3 closed 5m buckets (each 5×1m bars, base volume = 100k per 5m bar):
+        //   bucket 0 [0..300s):   100k total (baseline)
+        //   bucket 1 [300..600s): 100k total (baseline)
+        //   bucket 2 [600..900s): 300k total (completed 300% surge bar)
+        //   bucket 3 [900..1200s): 10k partial bar (only 1m elapsed, NOT closed at t=960s)
+        let bucketEpoch = Date(timeIntervalSince1970: 1_765_812_000) // divisible by 300
+        var volCandles: [Candle] = []
+        for b in 0..<3 {
+            let perMin = (b == 2) ? 60_000 : 20_000
+            for m in 0..<5 {
+                let ts = bucketEpoch.addingTimeInterval(Double(b * 300 + m * 60))
+                volCandles.append(Candle(open: 40, high: 40.2, low: 39.9, close: 40.1, volume: perMin, timestamp: ts))
+            }
+        }
+        // (b) Completed 300% bar read at exact bucket close (t = 900s)
+        let closedSurgePct = LiveTapeService.volumePercent(
+            from: volCandles,
+            lookback: 30,
+            now: bucketEpoch.addingTimeInterval(900)
+        )
+        r.append(AuditResult(
+            category: .volume,
+            title: "Completed 300% 5m bar reads 300%",
+            expected: "300%",
+            actual: String(format: "%.0f%%", closedSurgePct),
+            status: abs(closedSurgePct - 300.0) < 0.01 ? .pass : .fail,
+            docSource: "LiveTapeService.volumePercent / closed 5m bars"
+        ))
+
+        // (a) Partial forming 5m bar (10k vol at t = 960s, bucket closes at 1200s) MUST be ignored
+        var withPartial = volCandles
+        withPartial.append(Candle(
+            open: 40.1, high: 40.2, low: 40.0, close: 40.05,
+            volume: 10_000,
+            timestamp: bucketEpoch.addingTimeInterval(900)
+        ))
+        let withPartialPct = LiveTapeService.volumePercent(
+            from: withPartial,
+            lookback: 30,
+            now: bucketEpoch.addingTimeInterval(960)
+        )
+        r.append(AuditResult(
+            category: .volume,
+            title: "Partial forming 5m bar is ignored (holds prior closed 300%)",
+            expected: "300%",
+            actual: String(format: "%.0f%%", withPartialPct),
+            status: abs(withPartialPct - 300.0) < 0.01 ? .pass : .fail,
+            docSource: "LiveTapeService.volumePercent / closed 5m bars"
         ))
 
         return r
@@ -538,6 +590,7 @@ struct StrategyAuditor {
 
     // MARK: - Patterns
 
+    @MainActor
     private static func patternChecks() -> [AuditResult] {
         var r: [AuditResult] = []
 
@@ -607,6 +660,46 @@ struct StrategyAuditor {
             actual: engulfHits.map(\.type.rawValue).joined(separator: ", "),
             status: hasContEngulf ? .pass : .fail,
             docSource: "CandlestickPattern.detectBearishEngulfing / intraday gap fix"
+        ))
+
+        // 3. VXX Gate 4 overhead-only check: price near support only MUST fail VXX Gate 4
+        // (while SPY keeps bidirectional support/resistance key-level logic).
+        var supportOnlyCandles: [Candle] = []
+        for idx in 0..<25 {
+            let ts = baseT.addingTimeInterval(Double(idx * 60))
+            let (o, h, l, c): (Double, Double, Double, Double)
+            if idx == 5 {
+                // Pivot high / resistance far overhead at 45.0
+                (o, h, l, c) = (44.6, 45.0, 44.5, 44.7)
+            } else if idx == 12 {
+                // Pivot low / support at 40.0
+                (o, h, l, c) = (40.3, 40.4, 40.0, 40.2)
+            } else {
+                (o, h, l, c) = (42.0, 42.2, 41.8, 42.1)
+            }
+            supportOnlyCandles.append(Candle(open: o, high: h, low: l, close: c, volume: 20_000, timestamp: ts))
+        }
+        let supportReadoutVXX = LiveTapeService.liveGateReadout(
+            candles: supportOnlyCandles,
+            price: 40.02,
+            sessionVWAP: 42.0,
+            now: baseT.addingTimeInterval(25 * 60),
+            allowBullishPatterns: false
+        )
+        let supportReadoutSPY = LiveTapeService.liveGateReadout(
+            candles: supportOnlyCandles,
+            price: 40.02,
+            sessionVWAP: 42.0,
+            now: baseT.addingTimeInterval(25 * 60),
+            allowBullishPatterns: true
+        )
+        r.append(AuditResult(
+            category: .patterns,
+            title: "VXX Gate 4 fails when price is near support only (SPY still passes)",
+            expected: "VXX=false / SPY=true",
+            actual: "VXX=\(supportReadoutVXX.keyLevelConfirmed) / SPY=\(supportReadoutSPY.keyLevelConfirmed)",
+            status: (!supportReadoutVXX.keyLevelConfirmed && supportReadoutSPY.keyLevelConfirmed) ? .pass : .fail,
+            docSource: "LiveTapeService.liveGateReadout / VXX overhead fadeKeyLevel"
         ))
 
         return r

@@ -220,43 +220,18 @@ final class LiveTapeService: ObservableObject {
     // independently of what the real, documented strategy says. Rebuilt
     // from the same live 1-minute candles already fetched for the chart,
     // bucketed into 5-minute bars to match.
-    /// Computes 5-minute `volPercent = (volume / Average(volume, 30)) * 100`.
-    /// Eliminates the `:00/:05/:10` bucket-rollover blind spot where `bars.last`
-    /// has only 10-60 seconds of volume (`~10-20%` of a full 5m bar) and wiped
-    /// out a completed 300% surge bar the instant the clock crossed a 5-minute
-    /// boundary. During the first 150 seconds of a new 5m bucket, holds the
-    /// max of the forming 5m bar and the just-completed 5m bar — zero extrapolated
-    /// volume, zero rollover amnesia.
+    /// Computes 5-minute `volPercent = (volume / Average(volume, 30)) * 100`
+    /// using closed 5-minute bars only. Each aggregated bar's `timestamp` is
+    /// the start of its 300-second bucket, so any forming bar whose bucket has
+    /// not yet closed (`timestamp + 300 > now`) is ignored.
     static func volumePercent(from oneMinuteCandles: [Candle], lookback: Int = 30, now: Date = Date()) -> Double {
         let bars = oneMinuteCandles.aggregated(bucketSeconds: 300)
-        guard let forming = bars.last else { return 0 }
-        let priorBars = Array(bars.dropLast())
-        guard !priorBars.isEmpty else { return 0 }
-
-        let baselinePool = Array(priorBars.suffix(lookback))
-        let averageVolume = Double(baselinePool.reduce(0) { $0 + $1.volume }) / Double(baselinePool.count)
-        guard averageVolume > 0 else { return 0 }
-
-        let formingPct = (Double(forming.volume) / averageVolume) * 100
-        let ageIntoFormingBucket = now.timeIntervalSince(forming.timestamp)
-
-        // If we are inside the first 2.5 minutes of a brand-new 5m bucket (or
-        // evaluating right at bar close), preserve the just-completed 5m bar's
-        // confirmed surge so a 30s poll never misses a bar-close trigger.
-        if ageIntoFormingBucket >= 0, ageIntoFormingBucket <= 150, let justClosed = priorBars.last {
-            let baselineBeforeClosed = Array(priorBars.dropLast().suffix(lookback))
-            let closedAvg: Double
-            if baselineBeforeClosed.isEmpty {
-                closedAvg = averageVolume
-            } else {
-                closedAvg = Double(baselineBeforeClosed.reduce(0) { $0 + $1.volume }) / Double(baselineBeforeClosed.count)
-            }
-            if closedAvg > 0 {
-                let closedPct = (Double(justClosed.volume) / closedAvg) * 100
-                return max(formingPct, closedPct)
-            }
-        }
-        return formingPct
+            .filter { $0.timestamp.addingTimeInterval(300) <= now }
+        guard let last = bars.last else { return 0 }
+        let baseline = bars.dropLast().suffix(lookback)
+        guard !baseline.isEmpty else { return 0 }
+        let average = Double(baseline.reduce(0) { $0 + $1.volume }) / Double(baseline.count)
+        return average > 0 ? Double(last.volume) / average * 100 : 0
     }
 
     private func composeEntry(vxx: Quote, vix: Quote) -> (MarketDataEntry, String?) {
@@ -439,7 +414,14 @@ final class LiveTapeService: ObservableObject {
             return hit
         }()
 
-        let keyLevel = sr1m.isNearSupport(price)
+        let extendedAboveVWAP = effectiveVWAP > 0 &&
+            (price - effectiveVWAP) / effectiveVWAP >= 0.0075
+        let fadeKeyLevel = sr1m.isNearResistance(price)
+            || sr5m.isNearResistance(price)
+            || testingSessionHigh
+            || extendedAboveVWAP
+
+        let spyKeyLevel = sr1m.isNearSupport(price)
             || sr1m.isNearResistance(price)
             || sr5m.isNearSupport(price)
             || sr5m.isNearResistance(price)
@@ -447,6 +429,10 @@ final class LiveTapeService: ObservableObject {
             || nearOrExtendedAboveVWAP
             || testingSessionHigh
             || nearWholeDollarStrike
+
+        // VXX fade (`allowBullishPatterns == false`) requires overhead resistance;
+        // SPY (`allowBullishPatterns == true`) keeps full bidirectional key-level logic.
+        let keyLevel = allowBullishPatterns ? spyKeyLevel : fadeKeyLevel
 
         guard let indicators = activeIndicators else {
             return LiveGateReadout(
